@@ -148,6 +148,7 @@ pub fn issue_template(
     PipelineDefinition {
         name: name.into(),
         working_dir,
+        base_ref: None,
         env: Default::default(),
         default_model: None,
         roles,

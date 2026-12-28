@@ -24,6 +24,10 @@ pub struct PipelineDefinition {
     pub name: String,
     #[serde(default)]
     pub working_dir: Option<String>,
+    /// Git ref the session's worktree is branched from (e.g. `origin/main`),
+    /// fetched first. Defaults to the base repo's current HEAD. (#19)
+    #[serde(default)]
+    pub base_ref: Option<String>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
     #[serde(default)]

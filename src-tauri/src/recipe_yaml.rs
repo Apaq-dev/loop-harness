@@ -19,6 +19,9 @@ struct RecipeYaml {
     name: String,
     #[serde(default)]
     working_dir: Option<String>,
+    /// Git ref to branch the session worktree from (e.g. `origin/main`). (#19)
+    #[serde(default)]
+    base_ref: Option<String>,
     #[serde(default)]
     model: Option<String>,
     #[serde(default)]
@@ -288,6 +291,7 @@ pub fn parse(yaml: &str) -> Result<PipelineDefinition, String> {
     let def = PipelineDefinition {
         name: r.name,
         working_dir: r.working_dir,
+        base_ref: r.base_ref,
         env: Default::default(),
         default_model: r.model,
         roles,

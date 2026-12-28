@@ -725,7 +725,16 @@ pub(crate) async fn run_session(
         let wt_path = app_data.join("worktrees").join(&wt_id);
         let _ = std::fs::create_dir_all(wt_path.parent().unwrap());
         let branch = format!("loop/{}", &wt_id[..8]);
-        match git::create_worktree(&base_cwd, &wt_path, &branch) {
+        // (#19) Branch from the recipe's base_ref (e.g. origin/main), fetched
+        // first, instead of whatever the dev happens to have checked out.
+        let start = match def.base_ref.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(r) => {
+                git::fetch(&base_cwd);
+                r.to_string()
+            }
+            None => "HEAD".to_string(),
+        };
+        match git::create_worktree(&base_cwd, &wt_path, &branch, &start) {
             Ok(()) => default_cwd = wt_path,
             Err(e) => eprintln!("worktree isolation unavailable, using base dir: {e}"),
         }

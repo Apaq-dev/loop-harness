@@ -74,15 +74,21 @@ pub fn capture(dir: &Path, base: Option<&str>) -> String {
     out
 }
 
-/// Create a new worktree at `path` on a fresh `branch` off HEAD, isolating a
-/// session's edits from the main checkout and other concurrent sessions.
-pub fn create_worktree(repo: &Path, path: &Path, branch: &str) -> Result<(), String> {
+/// Best-effort `git fetch` so a `base_ref` like `origin/main` is up to date.
+pub fn fetch(repo: &Path) {
+    let _ = git(repo, &["fetch", "--quiet"]);
+}
+
+/// Create a new worktree at `path` on a fresh `branch` off `start` (a ref/commit,
+/// e.g. `HEAD` or `origin/main`), isolating a session's edits from the main
+/// checkout and other concurrent sessions.
+pub fn create_worktree(repo: &Path, path: &Path, branch: &str, start: &str) -> Result<(), String> {
     let mut c = Command::new("git");
     c.arg("-C")
         .arg(repo)
         .args(["worktree", "add", "-b", branch])
         .arg(path)
-        .arg("HEAD");
+        .arg(start);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -142,7 +148,7 @@ mod tests {
         run(&repo, &["commit", "-qm", "init"]);
 
         let wt = std::env::temp_dir().join(format!("lh-wt-out-{}", uuid::Uuid::new_v4()));
-        create_worktree(&repo, &wt, "loop/test").unwrap();
+        create_worktree(&repo, &wt, "loop/test", "HEAD").unwrap();
         assert!(wt.join("a.txt").exists(), "worktree checked out the repo");
         assert!(is_repo(&wt));
 

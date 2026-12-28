@@ -216,6 +216,7 @@ mod tests {
         PipelineDefinition {
             name: "test".into(),
             working_dir: Some("/tmp/x".into()),
+            base_ref: None,
             env: Default::default(),
             default_model: None,
             roles: vec![],

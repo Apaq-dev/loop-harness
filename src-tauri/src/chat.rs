@@ -155,7 +155,7 @@ pub fn create_chat_session(app: AppHandle, config: ChatConfig) -> Result<String,
                 let wt = app_data.join("worktrees").join(&session_id);
                 let _ = std::fs::create_dir_all(wt.parent().unwrap());
                 let branch = format!("loop/{}", &session_id[..8]);
-                match crate::git::create_worktree(&base, &wt, &branch) {
+                match crate::git::create_worktree(&base, &wt, &branch, "HEAD") {
                     Ok(()) => working_dir = Some(wt.to_string_lossy().into_owned()),
                     Err(e) => eprintln!("worktree unavailable, using checkout dir: {e}"),
                 }

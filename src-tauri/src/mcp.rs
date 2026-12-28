@@ -232,7 +232,33 @@ fn loops_list(st: &McpState) -> Result<String, String> {
 fn loops_get(st: &McpState, name: &str) -> Result<String, String> {
     let dir = recipes_dir(&st.app);
     let path = find_recipe_file(&dir, name).ok_or_else(|| format!("No loop named '{name}'."))?;
-    std::fs::read_to_string(&path).map_err(|e| e.to_string())
+    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    // (#22) Warn when the file differs from the imported copy that sessions run.
+    let note = match crate::recipe_yaml::parse(&text) {
+        Err(e) => format!("\n\n# NOTE: this file does not parse ({e}); sessions run the last valid imported copy. Fix it and loops_save."),
+        Ok(file_def) => {
+            let imported = {
+                let db = st.app.state::<Db>();
+                db.0.lock().ok().and_then(|c| {
+                    let id = pipeline::list(&c).ok()?.into_iter().find(|p| p.name == file_def.name)?.id;
+                    pipeline::fetch(&c, &id).ok().map(|p| p.definition)
+                })
+            };
+            match imported {
+                None => "\n\n# NOTE: not imported yet — run loops_save (or Reload in the app) before a session can use it.".to_string(),
+                Some(def) => {
+                    let a = serde_json::to_string(&file_def).unwrap_or_default();
+                    let b = serde_json::to_string(&def).unwrap_or_default();
+                    if a != b {
+                        "\n\n# NOTE: this file differs from the imported copy that sessions run — loops_save (or Reload) to apply your edits.".to_string()
+                    } else {
+                        String::new()
+                    }
+                }
+            }
+        }
+    };
+    Ok(format!("{text}{note}"))
 }
 
 fn loops_save(st: &McpState, name: &str, yaml: &str) -> Result<String, String> {
