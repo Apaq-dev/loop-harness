@@ -78,6 +78,39 @@ fn substitute(template: &str, vars: &BTreeMap<String, String>) -> String {
     out
 }
 
+/// Read `KEY=VALUE` lines from `.loop/vars.env` in the worktree, if present, so
+/// an earlier step can hand values to later steps' `{{placeholders}}` (e.g. an
+/// MR iid for a `gitlab_mr` gate). Blank lines and `#` comments are ignored.
+fn read_vars_env(cwd: &Path) -> BTreeMap<String, String> {
+    let mut m = BTreeMap::new();
+    if let Ok(text) = std::fs::read_to_string(cwd.join(".loop").join("vars.env")) {
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some((k, v)) = line.split_once('=') {
+                let k = k.trim();
+                if !k.is_empty() {
+                    m.insert(k.to_string(), v.trim().trim_matches('"').to_string());
+                }
+            }
+        }
+    }
+    m
+}
+
+/// Substitution vars for this moment: `.loop/vars.env` overlaid by the launch
+/// vars (launch wins on conflict). Read fresh per step so values a step writes
+/// are visible to later steps.
+fn effective_vars(cwd: &Path, launch: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut m = read_vars_env(cwd);
+    for (k, v) in launch {
+        m.insert(k.clone(), v.clone());
+    }
+    m
+}
+
 /// Request cooperative cancellation of a running session. The active step
 /// finishes, then the run stops and is marked `cancelled`.
 #[tauri::command]
@@ -247,8 +280,9 @@ async fn exec_step(
                 log_ref = Some(log_str());
             }
             GateSource::GitlabMr(m) => {
-                let project = substitute(&m.project, ctx.vars);
-                let mr_raw = substitute(&m.mr_iid, ctx.vars);
+                let ev = effective_vars(ctx.default_cwd, ctx.vars);
+                let project = substitute(&m.project, &ev);
+                let mr_raw = substitute(&m.mr_iid, &ev);
                 let mr_iid: i64 = mr_raw
                     .trim()
                     .trim_start_matches('!')
@@ -277,7 +311,7 @@ async fn exec_step(
                 // Fall back to a fresh, non-resumed session if the caller didn't supply one
                 // (e.g. agent children of a parallel block). Apply variable substitution.
                 let fresh = Uuid::new_v4().to_string();
-                let fallback_prompt = substitute(&a.prompt, ctx.vars);
+                let fallback_prompt = substitute(&a.prompt, &effective_vars(ctx.default_cwd, ctx.vars));
                 let default_run = AgentRun {
                     claude_session: &fresh,
                     resume: false,
@@ -295,7 +329,15 @@ async fn exec_step(
                 // Inject project knowledge + (if the role is an expert) the
                 // expert's prompt and memory into the system prompt.
                 let role_id = a.role_id.clone();
-                let query = run.prompt.to_string();
+                // Query = the (already task-substituted) prompt, plus any
+                // `.loop/context.txt` an earlier step wrote (issue title, labels,
+                // touched modules) so retrieval sees task-specific words even when
+                // {{task}} is just an id. (#23)
+                let mut query = run.prompt.to_string();
+                if let Ok(extra) = std::fs::read_to_string(ctx.default_cwd.join(".loop").join("context.txt")) {
+                    query.push(' ');
+                    query.push_str(&extra);
+                }
                 let kn_text = with_conn(ctx.app, |c| {
                     let proj = knowledge::retrieve(c, ctx.project, &query, 5)?;
                     let mut text = knowledge::format_for_prompt(&proj).unwrap_or_default();
@@ -430,9 +472,26 @@ async fn exec_loop(
             return Ok(false); // cancelled; run_pipeline marks the session
         }
 
-        let mut gate_passed: Option<bool> = None;
-        let mut all_passed = true;
+        // (#18) An agent can end the loop early by writing `.loop/STOP` (e.g. a
+        // prerequisite is missing). The loop ends as not-passed; its content is
+        // surfaced in the log.
+        if let Ok(stop) = std::fs::read_to_string(ctx.default_cwd.join(".loop").join("STOP")) {
+            let _ = ctx.app.emit(
+                "run:log",
+                executor::LogEvent {
+                    session_id: ctx.session_id.to_string(),
+                    step_run_id: ctx.session_id.to_string(),
+                    stream: "agent",
+                    line: format!("[loop stopped early] {}", stop.trim()),
+                },
+            );
+            return Ok(false);
+        }
 
+        // Run children in order. (#13) The iteration fails on the FIRST failing
+        // step (gate or otherwise) — we stop there and feed its output back —
+        // rather than letting a later gate's pass mask an earlier failure.
+        let mut iter_ok = true;
         for (ci, child) in loop_step.steps.iter().enumerate() {
             let outcome = match &child.kind {
                 StepKind::Agent(a) => {
@@ -444,7 +503,7 @@ async fn exec_loop(
                     let prompt = if resume {
                         feedback_prompt(loop_step.feedback_prompt.as_deref(), &last_gate_output)
                     } else {
-                        substitute(&a.prompt, ctx.vars)
+                        substitute(&a.prompt, &effective_vars(ctx.default_cwd, ctx.vars))
                     };
                     used.insert(child.id.clone());
                     let run = AgentRun {
@@ -463,19 +522,18 @@ async fn exec_loop(
             total_cost += outcome.cost_usd;
             total_tokens += outcome.tokens;
             if outcome.status != "passed" {
-                all_passed = false;
-            }
-            if Some(&child.id) == loop_step.gate_step_id.as_ref() {
-                gate_passed = Some(outcome.status == "passed");
-                last_gate_output = outcome.captured.clone();
+                iter_ok = false;
+                // Feed the failing step's output back (gates carry output; agents don't).
+                if !outcome.captured.trim().is_empty() {
+                    last_gate_output = outcome.captured.clone();
+                }
+                break;
             }
         }
 
-        let passed = match &loop_step.gate_step_id {
-            Some(_) => gate_passed.unwrap_or(false),
-            None => all_passed,
-        };
-        if passed {
+        // The iteration succeeds only if every step passed (so every gate, in
+        // order, passed). A loop with no gate therefore ends after one clean pass.
+        if iter_ok {
             return Ok(true);
         }
 
@@ -707,6 +765,13 @@ async fn drive(
     // Baseline for the session diff (M7): the commit the working dir starts at.
     let git_repo = git::is_repo(&default_cwd);
     let git_base = if git_repo { git::head_sha(&default_cwd) } else { None };
+    // Expose the base commit to recipes (the scope guard diffs against it, so it
+    // also sees new/untracked files and already-committed changes). (#9/#19)
+    if let Some(base) = &git_base {
+        let loop_dir = default_cwd.join(".loop");
+        let _ = std::fs::create_dir_all(&loop_dir);
+        let _ = std::fs::write(loop_dir.join("base.txt"), base);
+    }
 
     let sessions_dir = app_data.join("sessions").join(&session_id);
     // Knowledge is keyed by the pipeline's working dir (base, not the worktree).
@@ -755,7 +820,7 @@ async fn drive(
             }
             StepKind::Agent(a) => {
                 let csess = Uuid::new_v4().to_string();
-                let prompt = substitute(&a.prompt, &vars);
+                let prompt = substitute(&a.prompt, &effective_vars(&default_cwd, &vars));
                 let run = AgentRun {
                     claude_session: &csess,
                     resume: false,
