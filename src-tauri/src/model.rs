@@ -56,6 +56,11 @@ pub struct AgentRole {
     pub allowed_tools: Vec<String>,
     #[serde(default)]
     pub disallowed_tools: Vec<String>,
+    /// MCP servers (by name) this role may use. `None` = inherit the user's full
+    /// Claude MCP config (default). `Some(list)` = start only those (strict mode);
+    /// `Some([])` = no MCP servers. Cuts memory/startup/context per step. (#28)
+    #[serde(default)]
+    pub mcp: Option<Vec<String>>,
     /// `None` = not set by the recipe → inherits a matching expert's permission,
     /// else the engine default (`acceptEdits`). (#20)
     #[serde(default)]

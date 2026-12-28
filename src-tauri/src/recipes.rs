@@ -287,8 +287,12 @@ phases: [ ... ]
 - Top-level: `base_ref` (git ref to branch the worktree from, e.g. `origin/main`,
   fetched first) and `shell` (default shell for command gates — `bash`/`sh`/`cmd`/
   `powershell`; `bash` resolves to Git Bash on Windows).
-- Roles: `effort` (`claude --effort`) and `disallow` (deny tools even if otherwise
-  allowed, e.g. `Bash(git push:*)`).
+- Roles: `effort` (`claude --effort`), `disallow` (deny tools even if otherwise
+  allowed, e.g. `Bash(git push:*)`), and `mcp:` — the MCP servers the role may
+  use. Omit = inherit your full Claude config (default); `[]` = none; a list
+  (e.g. `[gitlab]`) starts only those in strict mode, cutting memory/startup/
+  context. (`allow:` only gates permissions — servers start regardless; and
+  claude.ai connectors can't be passed this way.) The step log shows what loaded.
 - Agent steps: `cwd`, `add_dirs`. Command gates: `shell`, `cwd`, `env`.
 - `gitlab_mr` gate: `manual_ok: true` passes a pipeline blocked only on manual jobs.
 

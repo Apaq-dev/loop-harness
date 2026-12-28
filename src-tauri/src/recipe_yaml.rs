@@ -58,6 +58,10 @@ struct RoleYaml {
     /// with `Bash` from `git push`).
     #[serde(default)]
     disallow: Vec<String>,
+    /// MCP servers (by name) to start for this role. Omitted = inherit all of the
+    /// user's Claude MCP config; `[]` = none; a list = only those (strict). (#28)
+    #[serde(default)]
+    mcp: Option<Vec<String>>,
 }
 
 /// Map a shell name to a `ShellKind` (none = leave to the per-OS default).
@@ -162,6 +166,7 @@ fn default_roles() -> Vec<AgentRole> {
         allowed_tools: vec![],
         disallowed_tools: vec![],
         permission_mode: Some(perm),
+        mcp: None,
     };
     vec![
         mk("planner", "Planner", "You are a planning expert. Be concrete and concise. Do not write code.", PermissionMode::Plan),
@@ -194,6 +199,7 @@ pub fn parse(yaml: &str) -> Result<PipelineDefinition, String> {
                 // None when the recipe omits `permission:` so a matching expert
                 // (or the engine default) can fill it. (#20)
                 permission_mode: ry.permission.as_deref().map(|p| permission(Some(p))),
+                mcp: ry.mcp.clone(),
             })
             .collect()
     };

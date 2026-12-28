@@ -12,7 +12,7 @@ use std::process::Stdio;
 
 use serde::Serialize;
 use serde_json::Value;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command as TokioCommand;
 
@@ -70,6 +70,7 @@ fn build_args(
     resume: bool,
     default_model: Option<&str>,
     system_prompt: Option<&str>,
+    mcp_config: Option<&Path>,
 ) -> Vec<String> {
     // First run creates the session with our chosen id; later loop iterations
     // resume it so the agent keeps its full conversation context.
@@ -119,6 +120,13 @@ fn build_args(
     for dir in &step.add_dirs {
         args.push("--add-dir".into());
         args.push(dir.clone());
+    }
+    // (#28) Restrict MCP servers to the role's filtered config; strict mode stops
+    // the CLI from also loading the user's full set.
+    if let Some(cfg) = mcp_config {
+        args.push("--mcp-config".into());
+        args.push(cfg.to_string_lossy().into_owned());
+        args.push("--strict-mcp-config".into());
     }
     args
 }
@@ -183,6 +191,73 @@ pub(crate) fn stream_delta(v: &Value) -> Option<(&'static str, String)> {
     }
 }
 
+/// Summarize the `system/init` event's MCP server statuses for the step log. (#28)
+fn mcp_init_summary(v: &Value) -> Option<String> {
+    if v.get("type")?.as_str()? != "system" {
+        return None;
+    }
+    if v.get("subtype").and_then(Value::as_str) != Some("init") {
+        return None;
+    }
+    let servers = v.get("mcp_servers")?.as_array()?;
+    if servers.is_empty() {
+        return Some("MCP: none (strict)".into());
+    }
+    let status_of = |s: &Value| s.get("status").and_then(Value::as_str).unwrap_or("?").to_string();
+    if servers.len() <= 6 {
+        let parts: Vec<String> = servers
+            .iter()
+            .filter_map(|s| Some(format!("{} {}", s.get("name")?.as_str()?, status_of(s))))
+            .collect();
+        Some(format!("MCP: {}", parts.join(", ")))
+    } else {
+        let total = servers.len();
+        let connected = servers.iter().filter(|s| status_of(s) == "connected").count();
+        let failed = servers.iter().filter(|s| status_of(s) == "failed").count();
+        Some(format!("MCP: {total} servers — {connected} connected, {failed} failed"))
+    }
+}
+
+/// Build a filtered MCP config for a role that declares `mcp:`. Resolves server
+/// definitions from the user's `~/.claude.json` and the worktree's `.mcp.json`,
+/// keeps only the named ones, and writes `{"mcpServers": {...}}` to the app's
+/// private data dir (never the worktree — an agent could read/commit it). Returns
+/// the path to delete after the step. Best-effort. (#28)
+fn write_mcp_config(app: &AppHandle, worktree: &Path, names: &[String]) -> Option<std::path::PathBuf> {
+    use serde_json::{Map, Value};
+    let read_servers = |path: std::path::PathBuf| -> Map<String, Value> {
+        std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|v| v.get("mcpServers").and_then(|m| m.as_object()).cloned())
+            .unwrap_or_default()
+    };
+    let mut avail = Map::new();
+    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
+        for (k, v) in read_servers(Path::new(&home).join(".claude.json")) {
+            avail.insert(k, v);
+        }
+    }
+    // Project servers override user ones on a name collision.
+    for (k, v) in read_servers(worktree.join(".mcp.json")) {
+        avail.insert(k, v);
+    }
+
+    let mut picked = Map::new();
+    for n in names {
+        if let Some(def) = avail.get(n) {
+            picked.insert(n.clone(), def.clone());
+        }
+    }
+    let content = serde_json::json!({ "mcpServers": picked });
+
+    let dir = app.path().app_data_dir().ok()?.join("mcp");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(format!("{}.json", uuid::Uuid::new_v4()));
+    std::fs::write(&path, serde_json::to_vec(&content).ok()?).ok()?;
+    Some(path)
+}
+
 /// `true` if this event is the terminal `result` and reports an error.
 fn result_is_error(v: &Value) -> Option<bool> {
     if v.get("type").and_then(Value::as_str) == Some("result") {
@@ -227,6 +302,12 @@ pub async fn run_agent(
         (_, Some(b)) if !b.is_empty() => Some(b.to_string()),
         _ => None,
     };
+    let cwd = match &step.cwd {
+        Some(c) if !c.trim().is_empty() => std::path::PathBuf::from(c),
+        _ => default_cwd.to_path_buf(),
+    };
+    // (#28) If the role declares `mcp:`, start only those servers (strict).
+    let mcp_cfg = role.mcp.as_ref().and_then(|names| write_mcp_config(app, &cwd, names));
     let args = build_args(
         step,
         role,
@@ -234,11 +315,8 @@ pub async fn run_agent(
         run.resume,
         default_model,
         system_prompt.as_deref(),
+        mcp_cfg.as_deref(),
     );
-    let cwd = match &step.cwd {
-        Some(c) if !c.trim().is_empty() => std::path::PathBuf::from(c),
-        _ => default_cwd.to_path_buf(),
-    };
 
     let mut child = {
         let mut c = TokioCommand::new("claude");
@@ -299,6 +377,12 @@ pub async fn run_agent(
                                 },
                             );
                         }
+                        if let Some(summary) = mcp_init_summary(&v) {
+                            let line = format!("[mcp] {summary}");
+                            let _ = log_file.write_all(line.as_bytes()).await;
+                            let _ = log_file.write_all(b"\n").await;
+                            emit_line("agent", &line);
+                        }
                         if let Some(err_flag) = result_is_error(&v) {
                             is_error = err_flag;
                             cost_usd = v.get("total_cost_usd").and_then(Value::as_f64).unwrap_or(0.0);
@@ -336,6 +420,10 @@ pub async fn run_agent(
 
     let status = child.wait().await?;
     let _ = log_file.flush().await;
+    // (#28) The filtered config may hold tokens — remove it once the step is done.
+    if let Some(p) = &mcp_cfg {
+        let _ = std::fs::remove_file(p);
+    }
     let exit_code = status.code();
     let passed = exit_code == Some(0) && !is_error;
 
@@ -363,6 +451,7 @@ mod tests {
             allowed_tools: vec!["Bash".into(), "Edit".into()],
             disallowed_tools: vec![],
             permission_mode: Some(PermissionMode::AcceptEdits),
+            mcp: None,
         }
     }
 
@@ -377,7 +466,7 @@ mod tests {
 
     #[test]
     fn args_include_core_flags() {
-        let args = build_args(&step(), &role(), "sess-123", false, Some("opus"), Some("be terse"));
+        let args = build_args(&step(), &role(), "sess-123", false, Some("opus"), Some("be terse"), None);
         let joined = args.join(" ");
         assert!(joined.contains("-p"));
         assert!(joined.contains("--output-format stream-json"));
@@ -388,17 +477,28 @@ mod tests {
         assert!(joined.contains("--allowedTools Bash,Edit"));
         assert!(joined.contains("--append-system-prompt"));
         assert!(joined.contains("--add-dir /extra"));
+        // No MCP flags unless a config is supplied.
+        assert!(!joined.contains("--strict-mcp-config"));
         // The prompt must NOT be an argv entry (it goes via stdin).
         assert!(!args.iter().any(|a| a == "do the thing"));
     }
 
     #[test]
+    fn mcp_config_adds_strict_flags() {
+        let p = std::path::Path::new("/tmp/mcp.json");
+        let args = build_args(&step(), &role(), "s", false, None, None, Some(p));
+        let joined = args.join(" ");
+        assert!(joined.contains("--mcp-config /tmp/mcp.json"));
+        assert!(joined.contains("--strict-mcp-config"));
+    }
+
+    #[test]
     fn resume_uses_resume_flag() {
-        let create = build_args(&step(), &role(), "s1", false, None, None);
+        let create = build_args(&step(), &role(), "s1", false, None, None, None);
         assert!(create.iter().any(|a| a == "--session-id"));
         assert!(!create.iter().any(|a| a == "--resume"));
 
-        let resume = build_args(&step(), &role(), "s1", true, None, None);
+        let resume = build_args(&step(), &role(), "s1", true, None, None, None);
         assert!(resume.iter().any(|a| a == "--resume"));
         assert!(!resume.iter().any(|a| a == "--session-id"));
     }
@@ -407,7 +507,7 @@ mod tests {
     fn default_model_used_when_role_has_none() {
         let mut r = role();
         r.model = None;
-        let args = build_args(&step(), &r, "s", false, Some("haiku"), None);
+        let args = build_args(&step(), &r, "s", false, Some("haiku"), None, None);
         assert!(args.join(" ").contains("--model haiku"));
     }
 
