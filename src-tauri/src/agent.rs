@@ -1,0 +1,435 @@
+//! Agent driver: invokes the installed `claude` CLI in headless mode.
+//!
+//! Billing uses the user's Claude subscription/enterprise login — we drive the
+//! same `claude` binary they logged into, and explicitly strip
+//! `ANTHROPIC_API_KEY` from the child env so a stray key can't silently switch
+//! the run to API pricing. We own the session id up front (`--session-id`),
+//! stream `stream-json` events to the UI as `run:log` lines, mirror a readable
+//! transcript to the step log file, and detect success from the final `result`.
+
+use std::path::Path;
+use std::process::Stdio;
+
+use serde::Serialize;
+use serde_json::Value;
+use tauri::{AppHandle, Emitter};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Command as TokioCommand;
+
+use crate::executor::LogEvent;
+use crate::model::{AgentRole, AgentStep, PermissionMode};
+
+/// A live partial delta (streamed token text or reasoning) during a turn.
+#[derive(Clone, Serialize)]
+pub struct StreamDelta {
+    pub session_id: String,
+    pub step_run_id: String,
+    pub kind: &'static str, // "text" | "thinking"
+    pub delta: String,
+}
+
+pub struct AgentOutcome {
+    pub passed: bool,
+    /// The claude session id used (so the loop engine can `--resume` it).
+    pub session_id: String,
+    pub exit_code: Option<i32>,
+    /// Reported cost / token usage from the final `result` event (for loop budgets).
+    pub cost_usd: f64,
+    pub tokens: u64,
+}
+
+/// How to invoke the agent for one run: which claude session, whether to resume
+/// it (vs create it), and the prompt to send.
+pub struct AgentRun<'a> {
+    pub claude_session: &'a str,
+    pub resume: bool,
+    pub prompt: &'a str,
+}
+
+#[derive(Serialize)]
+pub struct ClaudeStatus {
+    pub installed: bool,
+    pub version: Option<String>,
+}
+
+fn permission_flag(mode: &PermissionMode) -> &'static str {
+    match mode {
+        PermissionMode::Default => "default",
+        PermissionMode::AcceptEdits => "acceptEdits",
+        PermissionMode::Plan => "plan",
+        PermissionMode::BypassPermissions => "bypassPermissions",
+    }
+}
+
+/// Build the `claude` argument vector. The prompt is NOT included here — it is
+/// written to stdin to avoid any clash with variadic flags.
+fn build_args(
+    step: &AgentStep,
+    role: &AgentRole,
+    session_id: &str,
+    resume: bool,
+    default_model: Option<&str>,
+    system_prompt: Option<&str>,
+) -> Vec<String> {
+    // First run creates the session with our chosen id; later loop iterations
+    // resume it so the agent keeps its full conversation context.
+    let (session_flag, session_val) = if resume {
+        ("--resume", session_id)
+    } else {
+        ("--session-id", session_id)
+    };
+    let mut args: Vec<String> = vec![
+        "-p".into(),
+        "--output-format".into(),
+        "stream-json".into(),
+        "--include-partial-messages".into(),
+        "--verbose".into(),
+        session_flag.into(),
+        session_val.to_string(),
+        "--permission-mode".into(),
+        permission_flag(&role.permission_mode).to_string(),
+    ];
+
+    if let Some(model) = role.model.as_deref().or(default_model) {
+        if !model.is_empty() {
+            args.push("--model".into());
+            args.push(model.to_string());
+        }
+    }
+    if let Some(effort) = role.effort.as_deref() {
+        if !effort.is_empty() {
+            args.push("--effort".into());
+            args.push(effort.to_string());
+        }
+    }
+    if !role.allowed_tools.is_empty() {
+        args.push("--allowedTools".into());
+        args.push(role.allowed_tools.join(","));
+    }
+    if !role.disallowed_tools.is_empty() {
+        args.push("--disallowedTools".into());
+        args.push(role.disallowed_tools.join(","));
+    }
+    if let Some(sp) = system_prompt {
+        if !sp.is_empty() {
+            args.push("--append-system-prompt".into());
+            args.push(sp.to_string());
+        }
+    }
+    for dir in &step.add_dirs {
+        args.push("--add-dir".into());
+        args.push(dir.clone());
+    }
+    args
+}
+
+/// Turn one stream-json event into a readable `(kind, text)` line, or `None`
+/// for events we don't surface (init, partial token deltas, tool results).
+fn humanize(v: &Value) -> Option<(&'static str, String)> {
+    match v.get("type")?.as_str()? {
+        "assistant" => {
+            let content = v.get("message")?.get("content")?.as_array()?;
+            let mut parts = Vec::new();
+            for c in content {
+                match c.get("type").and_then(Value::as_str) {
+                    Some("text") => {
+                        if let Some(t) = c.get("text").and_then(Value::as_str) {
+                            if !t.trim().is_empty() {
+                                parts.push(t.to_string());
+                            }
+                        }
+                    }
+                    Some("tool_use") => {
+                        let name = c.get("name").and_then(Value::as_str).unwrap_or("tool");
+                        parts.push(format!("⚙ {name}"));
+                    }
+                    _ => {}
+                }
+            }
+            if parts.is_empty() {
+                None
+            } else {
+                Some(("assistant", parts.join("\n")))
+            }
+        }
+        "result" => {
+            let is_error = v.get("is_error").and_then(Value::as_bool).unwrap_or(false);
+            let text = v
+                .get("result")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            Some((if is_error { "error" } else { "result" }, text))
+        }
+        _ => None,
+    }
+}
+
+/// Extract a live partial delta (streamed token text or reasoning) from a
+/// `stream_event`, for real-time display.
+pub(crate) fn stream_delta(v: &Value) -> Option<(&'static str, String)> {
+    if v.get("type")?.as_str()? != "stream_event" {
+        return None;
+    }
+    let ev = v.get("event")?;
+    if ev.get("type")?.as_str()? != "content_block_delta" {
+        return None;
+    }
+    let d = ev.get("delta")?;
+    match d.get("type")?.as_str()? {
+        "text_delta" => Some(("text", d.get("text")?.as_str()?.to_string())),
+        "thinking_delta" => Some(("thinking", d.get("thinking")?.as_str()?.to_string())),
+        _ => None,
+    }
+}
+
+/// `true` if this event is the terminal `result` and reports an error.
+fn result_is_error(v: &Value) -> Option<bool> {
+    if v.get("type").and_then(Value::as_str) == Some("result") {
+        Some(v.get("is_error").and_then(Value::as_bool).unwrap_or(false))
+    } else {
+        None
+    }
+}
+
+#[tauri::command]
+pub fn check_claude() -> ClaudeStatus {
+    match std::process::Command::new("claude").arg("--version").output() {
+        Ok(o) if o.status.success() => ClaudeStatus {
+            installed: true,
+            version: Some(String::from_utf8_lossy(&o.stdout).trim().to_string()),
+        },
+        _ => ClaudeStatus {
+            installed: false,
+            version: None,
+        },
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn run_agent(
+    app: &AppHandle,
+    run_session_id: &str,
+    step_run_id: &str,
+    step: &AgentStep,
+    role: &AgentRole,
+    default_cwd: &Path,
+    default_model: Option<&str>,
+    log_path: &Path,
+    run: &AgentRun<'_>,
+    knowledge: Option<&str>,
+) -> std::io::Result<AgentOutcome> {
+    let claude_session = run.claude_session.to_string();
+    // Combine the role's system prompt with any injected project knowledge.
+    let system_prompt = match (role.system_prompt.as_deref(), knowledge) {
+        (Some(a), Some(b)) if !a.is_empty() && !b.is_empty() => Some(format!("{a}\n\n{b}")),
+        (Some(a), _) if !a.is_empty() => Some(a.to_string()),
+        (_, Some(b)) if !b.is_empty() => Some(b.to_string()),
+        _ => None,
+    };
+    let args = build_args(
+        step,
+        role,
+        &claude_session,
+        run.resume,
+        default_model,
+        system_prompt.as_deref(),
+    );
+    let cwd = match &step.cwd {
+        Some(c) if !c.trim().is_empty() => std::path::PathBuf::from(c),
+        _ => default_cwd.to_path_buf(),
+    };
+
+    let mut child = {
+        let mut c = TokioCommand::new("claude");
+        c.args(&args).current_dir(&cwd);
+        c.env_remove("ANTHROPIC_API_KEY"); // force subscription/OAuth billing
+        c.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        c.spawn()?
+    };
+
+    // Feed the prompt via stdin, then EOF so claude starts.
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(run.prompt.as_bytes()).await?;
+        drop(stdin);
+    }
+
+    if let Some(parent) = log_path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    let mut log_file = tokio::fs::File::create(log_path).await?;
+
+    let emit_line = |stream: &'static str, line: &str| {
+        let _ = app.emit(
+            "run:log",
+            LogEvent {
+                session_id: run_session_id.to_string(),
+                step_run_id: step_run_id.to_string(),
+                stream,
+                line: line.to_string(),
+            },
+        );
+    };
+
+    let mut out = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut err = BufReader::new(child.stderr.take().unwrap()).lines();
+    let (mut out_done, mut err_done) = (false, false);
+    let mut is_error = false;
+    let mut cost_usd = 0.0;
+    let mut tokens = 0u64;
+
+    while !(out_done && err_done) {
+        tokio::select! {
+            r = out.next_line(), if !out_done => match r? {
+                Some(line) => {
+                    if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                        if let Some((sk, d)) = stream_delta(&v) {
+                            let _ = app.emit(
+                                "run:stream",
+                                StreamDelta {
+                                    session_id: run_session_id.to_string(),
+                                    step_run_id: step_run_id.to_string(),
+                                    kind: sk,
+                                    delta: d,
+                                },
+                            );
+                        }
+                        if let Some(err_flag) = result_is_error(&v) {
+                            is_error = err_flag;
+                            cost_usd = v.get("total_cost_usd").and_then(Value::as_f64).unwrap_or(0.0);
+                            if let Some(u) = v.get("usage") {
+                                tokens = u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0)
+                                    + u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
+                            }
+                        }
+                        if let Some((kind, text)) = humanize(&v) {
+                            let rendered = format!("[{kind}] {text}");
+                            let _ = log_file.write_all(rendered.as_bytes()).await;
+                            let _ = log_file.write_all(b"\n").await;
+                            emit_line("agent", &rendered);
+                        }
+                    } else {
+                        // Non-JSON line (rare) — pass through verbatim.
+                        let _ = log_file.write_all(line.as_bytes()).await;
+                        let _ = log_file.write_all(b"\n").await;
+                        emit_line("agent", &line);
+                    }
+                }
+                None => out_done = true,
+            },
+            r = err.next_line(), if !err_done => match r? {
+                Some(line) => {
+                    let _ = log_file.write_all(b"! ").await;
+                    let _ = log_file.write_all(line.as_bytes()).await;
+                    let _ = log_file.write_all(b"\n").await;
+                    emit_line("stderr", &line);
+                }
+                None => err_done = true,
+            },
+        }
+    }
+
+    let status = child.wait().await?;
+    let _ = log_file.flush().await;
+    let exit_code = status.code();
+    let passed = exit_code == Some(0) && !is_error;
+
+    Ok(AgentOutcome {
+        passed,
+        session_id: claude_session,
+        exit_code,
+        cost_usd,
+        tokens,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::PermissionMode;
+
+    fn role() -> AgentRole {
+        AgentRole {
+            id: "r1".into(),
+            name: "coder".into(),
+            system_prompt: Some("be terse".into()),
+            model: Some("sonnet".into()),
+            effort: None,
+            allowed_tools: vec!["Bash".into(), "Edit".into()],
+            disallowed_tools: vec![],
+            permission_mode: PermissionMode::AcceptEdits,
+        }
+    }
+
+    fn step() -> AgentStep {
+        AgentStep {
+            role_id: "r1".into(),
+            prompt: "do the thing".into(),
+            cwd: None,
+            add_dirs: vec!["/extra".into()],
+        }
+    }
+
+    #[test]
+    fn args_include_core_flags() {
+        let args = build_args(&step(), &role(), "sess-123", false, Some("opus"), Some("be terse"));
+        let joined = args.join(" ");
+        assert!(joined.contains("-p"));
+        assert!(joined.contains("--output-format stream-json"));
+        assert!(joined.contains("--session-id sess-123"));
+        assert!(joined.contains("--permission-mode acceptEdits"));
+        // Role model wins over default.
+        assert!(joined.contains("--model sonnet"));
+        assert!(joined.contains("--allowedTools Bash,Edit"));
+        assert!(joined.contains("--append-system-prompt"));
+        assert!(joined.contains("--add-dir /extra"));
+        // The prompt must NOT be an argv entry (it goes via stdin).
+        assert!(!args.iter().any(|a| a == "do the thing"));
+    }
+
+    #[test]
+    fn resume_uses_resume_flag() {
+        let create = build_args(&step(), &role(), "s1", false, None, None);
+        assert!(create.iter().any(|a| a == "--session-id"));
+        assert!(!create.iter().any(|a| a == "--resume"));
+
+        let resume = build_args(&step(), &role(), "s1", true, None, None);
+        assert!(resume.iter().any(|a| a == "--resume"));
+        assert!(!resume.iter().any(|a| a == "--session-id"));
+    }
+
+    #[test]
+    fn default_model_used_when_role_has_none() {
+        let mut r = role();
+        r.model = None;
+        let args = build_args(&step(), &r, "s", false, Some("haiku"), None);
+        assert!(args.join(" ").contains("--model haiku"));
+    }
+
+    #[test]
+    fn humanize_assistant_and_result() {
+        let assistant = serde_json::json!({
+            "type": "assistant",
+            "message": { "content": [
+                { "type": "text", "text": "hello" },
+                { "type": "tool_use", "name": "Edit" }
+            ] }
+        });
+        let (k, t) = humanize(&assistant).unwrap();
+        assert_eq!(k, "assistant");
+        assert!(t.contains("hello") && t.contains("⚙ Edit"));
+
+        let ok = serde_json::json!({ "type": "result", "is_error": false, "result": "done" });
+        assert_eq!(humanize(&ok).unwrap().0, "result");
+        assert_eq!(result_is_error(&ok), Some(false));
+
+        let bad = serde_json::json!({ "type": "result", "is_error": true, "result": "nope" });
+        assert_eq!(humanize(&bad).unwrap().0, "error");
+        assert_eq!(result_is_error(&bad), Some(true));
+
+        // Partial/init events are not surfaced.
+        assert!(humanize(&serde_json::json!({ "type": "system" })).is_none());
+    }
+}

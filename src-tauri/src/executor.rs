@@ -1,0 +1,240 @@
+//! Command execution with live output streaming.
+//!
+//! `run_command` spawns a shell command, streams each stdout/stderr line to the
+//! frontend as a `run:log` event (and to a per-step log file on disk), then
+//! evaluates the step's `SuccessCriteria`. It is the reusable primitive the
+//! pipeline runner (and later the loop engine, M6) builds on.
+
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
+use regex::Regex;
+use serde::Serialize;
+use tauri::{AppHandle, Emitter};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Command as TokioCommand;
+
+use crate::model::{CommandStep, ShellKind, SuccessCriteria};
+
+/// A single streamed output line.
+#[derive(Clone, Serialize)]
+pub struct LogEvent {
+    pub session_id: String,
+    pub step_run_id: String,
+    pub stream: &'static str, // "stdout" | "stderr"
+    pub line: String,
+}
+
+/// Result of running one command.
+pub struct CommandOutcome {
+    pub passed: bool,
+    pub exit_code: Option<i32>,
+    /// Combined stdout+stderr, used for regex success criteria and (in M6) the
+    /// loop engine's feedback prompt.
+    #[allow(dead_code)]
+    pub captured: String,
+}
+
+/// Resolve the shell invocation for the current OS / explicit override.
+fn shell_invocation(shell: &ShellKind) -> (&'static str, &'static str) {
+    match shell {
+        ShellKind::Auto => {
+            if cfg!(windows) {
+                ("cmd", "/C")
+            } else {
+                ("sh", "-c")
+            }
+        }
+        ShellKind::Sh => ("sh", "-c"),
+        ShellKind::Bash => ("bash", "-c"),
+        ShellKind::Cmd => ("cmd", "/C"),
+        ShellKind::PowerShell => ("powershell", "-Command"),
+    }
+}
+
+fn resolve_cwd(step: &CommandStep, default_cwd: &Path) -> PathBuf {
+    match &step.cwd {
+        Some(c) if !c.trim().is_empty() => PathBuf::from(c),
+        _ => default_cwd.to_path_buf(),
+    }
+}
+
+fn evaluate(success: &SuccessCriteria, exit_code: Option<i32>, captured: &str) -> bool {
+    match success {
+        SuccessCriteria::ExitZero => exit_code == Some(0),
+        SuccessCriteria::ExitCode { code } => exit_code == Some(*code),
+        SuccessCriteria::StdoutMatches { pattern } => Regex::new(pattern)
+            .map(|re| re.is_match(captured))
+            .unwrap_or(false),
+        SuccessCriteria::StdoutNotMatches { pattern } => Regex::new(pattern)
+            .map(|re| !re.is_match(captured))
+            .unwrap_or(false),
+    }
+}
+
+/// Spawn the command, stream each line to `on_line`, and mirror output to the
+/// log file. Returns `(exit_code, combined_output)`. Kept free of `AppHandle`
+/// so it is directly testable; `run_command` wraps it with event emission.
+async fn stream_and_capture(
+    step: &CommandStep,
+    default_cwd: &Path,
+    log_path: &Path,
+    mut on_line: impl FnMut(&'static str, &str),
+) -> std::io::Result<(Option<i32>, String)> {
+    let (program, flag) = shell_invocation(&step.shell);
+    let cwd = resolve_cwd(step, default_cwd);
+
+    let mut child = {
+        let mut c = TokioCommand::new(program);
+        c.arg(flag).arg(&step.command).current_dir(&cwd);
+        for (k, v) in &step.env {
+            c.env(k, v);
+        }
+        c.stdout(Stdio::piped()).stderr(Stdio::piped());
+        c.spawn()?
+    };
+
+    if let Some(parent) = log_path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    let mut log_file = tokio::fs::File::create(log_path).await?;
+
+    let mut out = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut err = BufReader::new(child.stderr.take().unwrap()).lines();
+    let mut captured = String::new();
+    let (mut out_done, mut err_done) = (false, false);
+
+    while !(out_done && err_done) {
+        let (stream, maybe_line) = tokio::select! {
+            r = out.next_line(), if !out_done => ("stdout", r?),
+            r = err.next_line(), if !err_done => ("stderr", r?),
+        };
+        match maybe_line {
+            Some(line) => {
+                captured.push_str(&line);
+                captured.push('\n');
+                let _ = log_file.write_all(line.as_bytes()).await;
+                let _ = log_file.write_all(b"\n").await;
+                on_line(stream, &line);
+            }
+            None => {
+                if stream == "stdout" {
+                    out_done = true;
+                } else {
+                    err_done = true;
+                }
+            }
+        }
+    }
+
+    let status = child.wait().await?;
+    let _ = log_file.flush().await;
+    Ok((status.code(), captured))
+}
+
+pub async fn run_command(
+    app: &AppHandle,
+    session_id: &str,
+    step_run_id: &str,
+    step: &CommandStep,
+    default_cwd: &Path,
+    log_path: &Path,
+) -> std::io::Result<CommandOutcome> {
+    let (exit_code, captured) =
+        stream_and_capture(step, default_cwd, log_path, |stream, line| {
+            let _ = app.emit(
+                "run:log",
+                LogEvent {
+                    session_id: session_id.to_string(),
+                    step_run_id: step_run_id.to_string(),
+                    stream,
+                    line: line.to_string(),
+                },
+            );
+        })
+        .await?;
+
+    let passed = evaluate(&step.success, exit_code, &captured);
+    Ok(CommandOutcome {
+        passed,
+        exit_code,
+        captured,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn cmd(command: &str, success: SuccessCriteria) -> CommandStep {
+        CommandStep {
+            command: command.into(),
+            shell: ShellKind::Auto,
+            cwd: None,
+            env: BTreeMap::new(),
+            success,
+        }
+    }
+
+    #[test]
+    fn evaluate_criteria() {
+        assert!(evaluate(&SuccessCriteria::ExitZero, Some(0), ""));
+        assert!(!evaluate(&SuccessCriteria::ExitZero, Some(1), ""));
+        assert!(evaluate(&SuccessCriteria::ExitCode { code: 2 }, Some(2), ""));
+        assert!(evaluate(
+            &SuccessCriteria::StdoutMatches { pattern: "err".into() },
+            Some(0),
+            "an error\n"
+        ));
+        assert!(evaluate(
+            &SuccessCriteria::StdoutNotMatches { pattern: "err".into() },
+            Some(0),
+            "all good\n"
+        ));
+    }
+
+    #[tokio::test]
+    async fn runs_and_captures_output() {
+        let dir = std::env::temp_dir().join(format!("lh-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("out.log");
+
+        let mut lines: Vec<String> = Vec::new();
+        let (exit, captured) = stream_and_capture(
+            &cmd("echo hello && echo oops 1>&2", SuccessCriteria::ExitZero),
+            &dir,
+            &log,
+            |_stream, line| lines.push(line.to_string()),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(exit, Some(0));
+        assert!(captured.contains("hello"));
+        assert!(captured.contains("oops"));
+        assert!(lines.iter().any(|l| l.contains("hello")));
+        // Log file mirrors captured output.
+        let on_disk = std::fs::read_to_string(&log).unwrap();
+        assert!(on_disk.contains("hello"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn nonzero_exit_fails_exit_zero_criteria() {
+        let dir = std::env::temp_dir().join(format!("lh-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (exit, _c) = stream_and_capture(
+            &cmd("exit 3", SuccessCriteria::ExitZero),
+            &dir,
+            &dir.join("o.log"),
+            |_, _| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(exit, Some(3));
+        assert!(!evaluate(&SuccessCriteria::ExitZero, exit, ""));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Loop Harness — Knowledge (redesign)</title>
+<style>
+  .theme{
+    --font:"Inter",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+    --bg:#fbfbfd;--panel:#f3f4f8;--panel-hover:#e9ebf2;--panel-sel:#e8e8fb;--card:#fff;
+    --border:#e7e8ef;--border-strong:#d3d6e0;
+    --text:#191b22;--text-muted:#646b7c;--text-faint:#9aa0ad;
+    --accent:#5b5bd6;--accent-weak:#ececfb;--accent-text:#4a46c4;
+    --radius:10px;--radius-sm:7px;--pill:999px;
+    --shadow-sm:0 1px 2px rgba(20,22,40,.06);
+    --shadow:0 1px 2px rgba(20,22,40,.05),0 4px 12px -4px rgba(20,22,40,.10);
+    --ok:#117a43;--ok-bg:#e3f5ea;--fail:#c23030;--fail-bg:#fdecec;
+    --warn:#8a6212;--warn-bg:#fbf0d2;--amber:#8a5712;--amber-bg:#fbead0;
+    --neutral:#5c6272;--neutral-bg:#edeef3;--info:#4a46c4;--info-bg:#ececfb;
+    --purple:#7a3bbf;--purple-bg:#f2e9fc;--teal:#0e6b6b;--teal-bg:#def2f2;
+    --code-bg:#14161f;--code-text:#d8deea;
+  }
+  #dark:checked ~ .frame .theme{
+    --bg:#0d0f14;--panel:#14171f;--panel-hover:#1c2029;--panel-sel:#221f3a;--card:#151822;
+    --border:#242836;--border-strong:#333848;
+    --text:#e7eaf1;--text-muted:#9aa2b3;--text-faint:#646c7d;
+    --accent:#8b8bf0;--accent-weak:#201f3c;--accent-text:#aeadf7;
+    --shadow-sm:0 1px 2px rgba(0,0,0,.5);--shadow:0 2px 10px -2px rgba(0,0,0,.6);
+    --ok:#4fd19e;--ok-bg:#102620;--fail:#ff6f6f;--fail-bg:#2a1618;
+    --warn:#e6b84a;--warn-bg:#2a2410;--amber:#e6a65c;--amber-bg:#2a1f10;
+    --neutral:#9aa2b3;--neutral-bg:#1e222c;--info:#aeadf7;--info-bg:#201f3c;
+    --purple:#c9a3f0;--purple-bg:#241733;--teal:#5fd0d0;--teal-bg:#0f2626;
+    --code-bg:#0a0c12;--code-text:#cdd6e4;
+  }
+
+  *{box-sizing:border-box}
+  body{margin:0;background:#aeb0bd;font-family:"Inter",system-ui,sans-serif;
+    font-feature-settings:"tnum" 1;-webkit-font-smoothing:antialiased;padding:26px;color:#111}
+  .pagehead{max-width:1120px;margin:0 auto 10px;color:#2a2c33}
+  .pagehead h1{font-size:20px;margin:0 0 2px;letter-spacing:-.01em}
+  .pagehead p{margin:0;font-size:13px;color:#4a4d57}
+  .nav{max-width:1120px;margin:4px auto 16px;font-size:13px}
+  .nav a{color:#2a2c80;text-decoration:none;font-weight:600;margin-right:14px}
+
+  #dark{position:absolute;opacity:0;pointer-events:none}
+  .toggle{max-width:1120px;margin:0 auto 14px;display:flex;align-items:center;gap:10px}
+  .toggle label{display:inline-flex;align-items:center;gap:9px;cursor:pointer;font-size:13px;font-weight:600;
+    color:#2a2c33;background:#fff;border:1px solid #c9cbd6;border-radius:999px;padding:6px 13px;user-select:none}
+  .sw{width:34px;height:18px;border-radius:999px;background:#c9cbd6;position:relative;transition:background .15s}
+  .sw::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;
+    transition:transform .15s;box-shadow:0 1px 2px rgba(0,0,0,.3)}
+  #dark:checked ~ .toggle .sw{background:#5b5bd6}
+  #dark:checked ~ .toggle .sw::after{transform:translateX(16px)}
+
+  .frame{max-width:1120px;margin:0 auto}
+  .lh{height:700px;border-radius:14px;overflow:hidden;box-shadow:0 18px 40px -16px rgba(10,12,30,.4);border:1px solid rgba(0,0,0,.12)}
+  .app{display:grid;grid-template-columns:76px 1fr;grid-template-rows:46px 1fr 24px;
+    grid-template-areas:"rail top" "rail body" "rail status";height:100%;background:var(--bg);color:var(--text);
+    font-family:var(--font);font-size:14px;line-height:1.5}
+  svg{display:block}
+  .spacer{flex:1}
+
+  .rail{grid-area:rail;display:flex;flex-direction:column;gap:2px;padding:10px 8px;border-right:1px solid var(--border);background:var(--panel)}
+  .rail-brand{display:flex;align-items:center;justify-content:center;margin:2px auto 12px;width:30px;height:30px;
+    border-radius:9px;background:var(--accent-weak);color:var(--accent-text);font-family:var(--mono);font-weight:700;font-size:13px}
+  .rail-btn{position:relative;display:flex;flex-direction:column;align-items:center;gap:3px;background:transparent;
+    border:1px solid transparent;padding:8px 4px;border-radius:var(--radius-sm);color:var(--text-muted);cursor:pointer}
+  .rail-btn:hover{background:var(--panel-hover);color:var(--text)}
+  .rail-btn.on{background:var(--accent-weak);color:var(--accent-text)}
+  .rail-btn.on::before{content:"";position:absolute;left:-8px;top:8px;bottom:8px;width:2px;border-radius:2px;background:var(--accent)}
+  .rail-label{font-size:10px;font-weight:600}
+  .rail-divider{height:1px;background:var(--border);margin:8px 6px}
+  .rail-spacer{flex:1}
+  .rail-badge{position:absolute;top:3px;right:10px;min-width:16px;height:16px;padding:0 4px;border-radius:8px;
+    font-size:10px;font-weight:700;line-height:16px;text-align:center;color:#fff;background:var(--amber)}
+
+  .topbar{grid-area:top;display:flex;align-items:center;gap:12px;padding:0 18px;border-bottom:1px solid var(--border);background:var(--bg)}
+  .topbar-title{font-size:15px;font-weight:650;letter-spacing:-.01em}
+  .btn{display:inline-flex;align-items:center;gap:5px;cursor:pointer;border-radius:var(--radius-sm);
+    border:1px solid var(--border-strong);padding:6px 12px;font:inherit;font-size:13px;font-weight:600;
+    color:var(--text);background:var(--card);box-shadow:var(--shadow-sm)}
+  .btn.primary{background:var(--accent);color:#fff;border-color:transparent}
+  .btn.ghost{background:transparent;border-color:var(--border);color:var(--text-muted);box-shadow:none}
+  .btn.sm{padding:4px 9px;font-size:12px}
+  .iconbtn{display:inline-flex;align-items:center;gap:5px;cursor:pointer;background:transparent;border:1px solid transparent;
+    padding:5px 9px;border-radius:var(--radius-sm);color:var(--text-muted);font:inherit;font-size:13px;font-weight:600}
+  .iconbtn:hover{background:var(--panel-hover);color:var(--text)}
+  .repochip{display:inline-flex;align-items:center;gap:5px;font-family:var(--mono);font-size:12px;padding:3px 9px;
+    border-radius:var(--pill);background:var(--panel-hover);color:var(--text-muted);border:1px solid var(--border)}
+  .claudestat{display:inline-flex;align-items:center;gap:6px;font-size:12px;padding:3px 10px;border-radius:var(--pill);
+    font-weight:600;background:var(--ok-bg);color:var(--ok)}
+  .claudestat::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+  .statusbar{grid-area:status;display:flex;align-items:center;padding:0 14px;font-size:12px;color:var(--text-muted);
+    border-top:1px solid var(--border);background:var(--panel);font-family:var(--mono)}
+
+  .view{grid-area:body;display:grid;grid-template-columns:290px 1fr;min-height:0}
+  .sidebar{border-right:1px solid var(--border);background:var(--panel);display:flex;flex-direction:column;overflow-y:auto}
+  .sb-toolbar{display:flex;align-items:center;gap:7px;padding:12px 12px 4px}
+  .sb-toolbar strong{font-size:14px;font-weight:650}
+  input,select,textarea{font:inherit;font-size:13px;color:var(--text);background:var(--card);
+    border:1px solid var(--border-strong);border-radius:var(--radius-sm);padding:7px 10px;width:100%;outline:none}
+  input:focus,select:focus,textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-weak)}
+  textarea{resize:vertical;line-height:1.5}
+
+  .addform{margin:6px 12px 12px;padding:12px;border:1px solid var(--border);border-radius:var(--radius);background:var(--card);box-shadow:var(--shadow-sm)}
+  .field{display:block;margin-bottom:10px}
+  .field span{display:block;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--text-muted);margin-bottom:5px}
+  .row{display:flex;align-items:center;gap:7px;margin-bottom:10px}
+  .grow{flex:1;min-width:0}
+  .row select{max-width:120px}
+
+  .main{overflow-y:auto;padding:14px 20px 24px}
+  .k-head{display:flex;align-items:baseline;gap:10px;margin-bottom:4px}
+  .k-head h1{font-size:19px;font-weight:700;margin:0;letter-spacing:-.01em;font-family:var(--mono)}
+  .muted{color:var(--text-faint);font-size:12.5px}
+  .k-intro{font-size:12.5px;color:var(--text-muted);margin:4px 0 16px;max-width:620px}
+
+  .card{border:1px solid var(--border);border-radius:var(--radius);background:var(--card);padding:11px 12px;
+    box-shadow:var(--shadow-sm);margin-bottom:8px;max-width:640px}
+  .card.step{border-left:3px solid var(--neutral)}
+  .card.step-convention{border-left-color:var(--info)}
+  .card.step-fix{border-left-color:var(--ok)}
+  .card.step-pitfall{border-left-color:var(--fail)}
+  .card.step-pref{border-left-color:var(--purple)}
+  .crow{display:flex;align-items:center;gap:8px}
+  .badge{font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;padding:3px 8px;
+    border-radius:var(--radius-sm);background:var(--neutral-bg);color:var(--neutral)}
+  .badge.k-convention{background:var(--info-bg);color:var(--info)}
+  .badge.k-fix{background:var(--ok-bg);color:var(--ok)}
+  .badge.k-pitfall{background:var(--fail-bg);color:var(--fail)}
+  .badge.k-pref{background:var(--purple-bg);color:var(--purple)}
+  .ctitle{flex:1;font-weight:600;font-size:14px;min-width:0}
+  .ctags{display:flex;gap:4px;flex-wrap:wrap}
+  .tag{font-size:10.5px;font-weight:600;color:var(--text-muted);background:var(--panel-hover);border:1px solid var(--border);
+    padding:1px 7px;border-radius:var(--pill);font-family:var(--mono)}
+  .cbody{font-size:13px;color:var(--text-muted);margin-top:6px;line-height:1.5}
+</style>
+</head>
+<body>
+  <div class="pagehead">
+    <h1>Loop Harness — Knowledge</h1>
+    <p>Project selector + entries list (kind badges: convention / fix / pitfall / pref, title, body, tags) + add form. Toggle for dark.</p>
+  </div>
+  <div class="nav"><a href="index.html">↩ Index</a><a href="experts.html">Experts →</a><a href="settings.html">Settings →</a></div>
+
+  <input type="checkbox" id="dark" />
+  <div class="toggle"><label for="dark"><span class="sw"></span> Dark theme</label></div>
+
+  <div class="frame">
+    <div class="lh">
+      <div class="theme"><div class="app">
+        <nav class="rail">
+          <div class="rail-brand">LH</div>
+          <button class="rail-btn"><span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3 8 4-16 3 8h4"/></svg></span><span class="rail-label">Sessions</span><span class="rail-badge">2</span></button>
+          <button class="rail-btn"><span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/><path d="M3 21v-5h5"/></svg></span><span class="rail-label">Loops</span></button>
+          <div class="rail-divider"></div>
+          <button class="rail-btn"><span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></span><span class="rail-label">Experts</span></button>
+          <button class="rail-btn on"><span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5a1 1 0 0 1 1-1h5a3 3 0 0 1 3 3v13a2 2 0 0 0-2-2H2z"/><path d="M22 5a1 1 0 0 0-1-1h-5a3 3 0 0 0-3 3v13a2 2 0 0 1 2-2h7z"/></svg></span><span class="rail-label">Knowledge</span></button>
+          <button class="rail-btn"><span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5c1.2 1.1 5.8 1.1 7 0"/><circle cx="9" cy="10" r="1" fill="currentColor" stroke="none"/><circle cx="15" cy="10" r="1" fill="currentColor" stroke="none"/></svg></span><span class="rail-label">Companion</span></button>
+          <span class="rail-spacer"></span>
+          <button class="rail-btn"><span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1l2.1-2.1M17 7l2.1-2.1"/></svg></span><span class="rail-label">Settings</span></button>
+          <button class="rail-btn"><span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg></span></button>
+        </nav>
+
+        <header class="topbar">
+          <strong class="topbar-title">Knowledge</strong>
+          <span class="spacer"></span>
+          <button class="repochip"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg> loop-harness</button>
+          <span class="claudestat">claude ✓</span>
+        </header>
+
+        <div class="view">
+          <aside class="sidebar">
+            <div class="sb-toolbar"><strong>Knowledge</strong></div>
+            <div class="addform">
+              <label class="field"><span>Project</span><input value="loop-harness" /></label>
+              <div class="row">
+                <select><option>convention</option><option>fix</option><option>pitfall</option><option>pref</option></select>
+                <input class="grow" placeholder="title" />
+              </div>
+              <textarea rows="3" placeholder="what to remember…" style="margin-bottom:10px"></textarea>
+              <input placeholder="tags (comma-separated)" style="margin-bottom:10px" />
+              <button class="btn primary sm" style="width:100%;justify-content:center"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg> Add entry</button>
+            </div>
+          </aside>
+
+          <main class="main">
+            <div class="k-head">
+              <h1>loop-harness</h1>
+              <span class="muted">5 entries</span>
+            </div>
+            <p class="k-intro">The most relevant entries are auto-injected into agent prompts for runs whose working dir matches this project.</p>
+
+            <div class="card step step-convention">
+              <div class="crow"><span class="badge k-convention">convention</span><span class="ctitle">Commit style: imperative subject, &lt; 72 chars</span><span class="ctags"><span class="tag">git</span><span class="tag">style</span></span><button class="iconbtn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
+              <div class="cbody">Subject line in the imperative mood, no trailing period. Body explains the why, wrapped at 72.</div>
+            </div>
+            <div class="card step step-pitfall">
+              <div class="crow"><span class="badge k-pitfall">pitfall</span><span class="ctitle">Tauri IPC calls must be awaited</span><span class="ctags"><span class="tag">tauri</span><span class="tag">async</span></span><button class="iconbtn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
+              <div class="cbody">A fire-and-forget invoke() silently swallows errors in release builds. Always await and catch.</div>
+            </div>
+            <div class="card step step-fix">
+              <div class="crow"><span class="badge k-fix">fix</span><span class="ctitle">Worktree flicker: debounce run:step events</span><span class="ctags"><span class="tag">ui</span><span class="tag">perf</span></span><button class="iconbtn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
+              <div class="cbody">getSession was refetched on every step event. Coalesce with a 150ms trailing debounce.</div>
+            </div>
+            <div class="card step step-pref">
+              <div class="crow"><span class="badge k-pref">pref</span><span class="ctitle">Prefer CSS custom properties over inline styles</span><span class="ctags"><span class="tag">css</span></span><button class="iconbtn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
+              <div class="cbody">Theme tokens live in App.css :root / [data-theme]. Don't hard-code hex in components.</div>
+            </div>
+            <div class="card step step-convention">
+              <div class="crow"><span class="badge k-convention">convention</span><span class="ctitle">Run the Rust tests before pushing</span><span class="ctags"><span class="tag">rust</span><span class="tag">ci</span></span><button class="iconbtn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
+              <div class="cbody">cargo test in src-tauri gates the build. The Nix dev shell has the toolchain pinned.</div>
+            </div>
+          </main>
+        </div>
+        <footer class="statusbar">DB v7 · 4 loops · 18 sessions</footer>
+      </div></div>
+    </div>
+  </div>
+</body>
+</html>

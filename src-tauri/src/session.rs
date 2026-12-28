@@ -1,0 +1,625 @@
+//! Session + step-run persistence.
+//!
+//! A session is one execution of a pipeline. These connection-level write
+//! helpers are used by the runner (M3); read/history/detail queries and
+//! reboot-survival handling are added in M4.
+
+use chrono::Utc;
+use rusqlite::{params, Connection};
+use serde::Serialize;
+use uuid::Uuid;
+
+use crate::db::Db;
+use crate::model::PipelineDefinition;
+
+pub(crate) fn create_session(
+    conn: &Connection,
+    pipeline_id: Option<&str>,
+    snapshot_json: &str,
+    working_dir: Option<&str>,
+) -> Result<String, String> {
+    let id = Uuid::new_v4().to_string();
+    let now = Utc::now().to_rfc3339();
+    conn.execute(
+        "INSERT INTO sessions
+            (id, pipeline_id, pipeline_snapshot_json, status, current_step, working_dir, started_at)
+         VALUES (?1, ?2, ?3, 'running', 0, ?4, ?5)",
+        params![id, pipeline_id, snapshot_json, working_dir, now],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(id)
+}
+
+/// Store the run's variables (JSON) so an interrupted session can be resumed
+/// with the same `{{var}}` bindings.
+pub(crate) fn set_run_vars(conn: &Connection, session_id: &str, vars_json: &str) -> Result<(), String> {
+    conn.execute(
+        "UPDATE sessions SET run_vars_json = ?2 WHERE id = ?1",
+        params![session_id, vars_json],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Checkpoint (or clear, with `None`) the in-progress loop state for resume.
+pub(crate) fn set_resume_state(
+    conn: &Connection,
+    session_id: &str,
+    state_json: Option<&str>,
+) -> Result<(), String> {
+    conn.execute(
+        "UPDATE sessions SET resume_state_json = ?2 WHERE id = ?1",
+        params![session_id, state_json],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Everything needed to resume a session: (status, snapshot_json, working_dir,
+/// current_step, run_vars_json, resume_state_json).
+pub(crate) fn load_for_resume(
+    conn: &Connection,
+    session_id: &str,
+) -> Result<(String, String, Option<String>, i64, Option<String>, Option<String>), String> {
+    conn.query_row(
+        "SELECT status, pipeline_snapshot_json, working_dir, current_step, run_vars_json,
+                resume_state_json
+         FROM sessions WHERE id = ?1",
+        params![session_id],
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, Option<i64>>(3)?.unwrap_or(0),
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, Option<String>>(5)?,
+            ))
+        },
+    )
+    .map_err(|e| match e {
+        rusqlite::Error::QueryReturnedNoRows => format!("Session '{session_id}' not found"),
+        other => other.to_string(),
+    })
+}
+
+pub(crate) fn set_current_step(
+    conn: &Connection,
+    session_id: &str,
+    step: i64,
+) -> Result<(), String> {
+    conn.execute(
+        "UPDATE sessions SET current_step = ?2 WHERE id = ?1",
+        params![session_id, step],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub(crate) fn set_status(conn: &Connection, session_id: &str, status: &str) -> Result<(), String> {
+    conn.execute(
+        "UPDATE sessions SET status = ?2 WHERE id = ?1",
+        params![session_id, status],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub(crate) fn set_agent_session_id(
+    conn: &Connection,
+    session_id: &str,
+    agent_session_id: &str,
+) -> Result<(), String> {
+    conn.execute(
+        "UPDATE sessions SET agent_session_id = ?2 WHERE id = ?1",
+        params![session_id, agent_session_id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub(crate) fn finish_session(
+    conn: &Connection,
+    session_id: &str,
+    status: &str,
+) -> Result<(), String> {
+    let now = Utc::now().to_rfc3339();
+    // Roll up spend from the leaf step runs (container rows store 0) so the
+    // session carries an authoritative total even across a resume.
+    conn.execute(
+        "UPDATE sessions SET status = ?2, ended_at = ?3,
+             cost_usd = (SELECT COALESCE(SUM(cost_usd), 0) FROM step_runs WHERE session_id = ?1),
+             tokens   = (SELECT COALESCE(SUM(tokens), 0)   FROM step_runs WHERE session_id = ?1)
+         WHERE id = ?1",
+        params![session_id, status, now],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub(crate) fn start_step_run(
+    conn: &Connection,
+    session_id: &str,
+    step_index: i64,
+    iteration: i64,
+    name: &str,
+    kind: &str,
+) -> Result<String, String> {
+    let id = Uuid::new_v4().to_string();
+    let now = Utc::now().to_rfc3339();
+    conn.execute(
+        "INSERT INTO step_runs
+            (id, session_id, step_index, iteration, name, kind, status, started_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7)",
+        params![id, session_id, step_index, iteration, name, kind, now],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(id)
+}
+
+pub(crate) fn finish_step_run(
+    conn: &Connection,
+    step_run_id: &str,
+    status: &str,
+    exit_code: Option<i32>,
+    log_path: Option<&str>,
+    cost_usd: f64,
+    tokens: u64,
+) -> Result<(), String> {
+    let now = Utc::now().to_rfc3339();
+    conn.execute(
+        "UPDATE step_runs SET status = ?2, exit_code = ?3, log_path = ?4, ended_at = ?5,
+             cost_usd = ?6, tokens = ?7 WHERE id = ?1",
+        params![step_run_id, status, exit_code, log_path, now, cost_usd, tokens as i64],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub(crate) fn insert_artifact(
+    conn: &Connection,
+    session_id: &str,
+    step_run_id: Option<&str>,
+    kind: &str,
+    path: &str,
+    meta_json: Option<&str>,
+) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO artifacts (id, session_id, step_run_id, kind, path, meta_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            Uuid::new_v4().to_string(),
+            session_id,
+            step_run_id,
+            kind,
+            path,
+            meta_json
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Reboot-survival: any session/step left `running`/`waiting` when the app last
+/// exited lost its in-memory driver, so mark it `interrupted` on startup.
+/// Returns the ids of the sessions just flagged — candidates for auto-resume.
+pub(crate) fn mark_interrupted(conn: &Connection) -> anyhow::Result<Vec<String>> {
+    let now = Utc::now().to_rfc3339();
+    let ids: Vec<String> = {
+        let mut stmt =
+            conn.prepare("SELECT id FROM sessions WHERE status IN ('running', 'waiting')")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    conn.execute(
+        "UPDATE sessions SET status = 'interrupted', ended_at = ?1
+         WHERE status IN ('running', 'waiting')",
+        params![now],
+    )?;
+    conn.execute(
+        "UPDATE step_runs SET status = 'interrupted', ended_at = ?1 WHERE status = 'running'",
+        params![now],
+    )?;
+    Ok(ids)
+}
+
+// ---- Read side (history + detail) ----
+
+#[derive(Serialize)]
+pub struct SessionSummary {
+    pub id: String,
+    pub pipeline_id: Option<String>,
+    pub name: String,
+    pub kind: String,
+    pub status: String,
+    pub current_step: Option<i64>,
+    pub total_steps: usize,
+    /// Name of the step the run is currently on (minimal "what it's doing").
+    pub current_step_name: Option<String>,
+    pub run_count: i64,
+    pub started_at: String,
+    pub ended_at: Option<String>,
+    pub cost_usd: f64,
+    pub tokens: i64,
+}
+
+#[derive(Serialize)]
+pub struct StepRunRecord {
+    pub id: String,
+    pub step_index: i64,
+    pub iteration: i64,
+    pub name: String,
+    pub kind: String,
+    pub status: String,
+    pub exit_code: Option<i64>,
+    pub log_path: Option<String>,
+    pub started_at: String,
+    pub ended_at: Option<String>,
+    pub cost_usd: f64,
+    pub tokens: i64,
+}
+
+#[derive(Serialize)]
+pub struct ArtifactRecord {
+    pub id: String,
+    pub step_run_id: Option<String>,
+    pub kind: String,
+    pub path: String,
+    pub meta_json: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct SessionDetail {
+    pub id: String,
+    pub pipeline_id: Option<String>,
+    pub name: String,
+    pub status: String,
+    pub working_dir: Option<String>,
+    /// Current git branch of the working dir (the session's worktree), if any.
+    pub branch: Option<String>,
+    pub current_step: Option<i64>,
+    pub started_at: String,
+    pub ended_at: Option<String>,
+    pub cost_usd: f64,
+    pub tokens: i64,
+    /// The config snapshot the run used (reproducibility).
+    pub snapshot: PipelineDefinition,
+    pub step_runs: Vec<StepRunRecord>,
+    pub artifacts: Vec<ArtifactRecord>,
+}
+
+fn snapshot_name(json: &str) -> String {
+    serde_json::from_str::<PipelineDefinition>(json)
+        .map(|d| d.name)
+        .unwrap_or_else(|_| "(unknown)".into())
+}
+
+fn snapshot_step_count(json: &str) -> usize {
+    serde_json::from_str::<PipelineDefinition>(json)
+        .map(|d| d.steps.len())
+        .unwrap_or(0)
+}
+
+fn snapshot_step_name(json: &str, idx: i64) -> Option<String> {
+    if idx < 0 {
+        return None;
+    }
+    serde_json::from_str::<PipelineDefinition>(json)
+        .ok()
+        .and_then(|d| d.steps.get(idx as usize).map(|s| s.name.clone()))
+}
+
+fn sessions(conn: &Connection) -> Result<Vec<SessionSummary>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT s.id, s.pipeline_id, s.status, s.current_step, s.started_at, s.ended_at,
+                    s.pipeline_snapshot_json, s.kind,
+                    (SELECT COUNT(*) FROM step_runs r WHERE r.session_id = s.id),
+                    s.cost_usd, s.tokens
+             FROM sessions s ORDER BY s.started_at DESC",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |row| {
+            let snapshot: String = row.get(6)?;
+            let current_step: Option<i64> = row.get(3)?;
+            Ok(SessionSummary {
+                id: row.get(0)?,
+                pipeline_id: row.get(1)?,
+                name: snapshot_name(&snapshot),
+                kind: row.get(7)?,
+                status: row.get(2)?,
+                current_step,
+                total_steps: snapshot_step_count(&snapshot),
+                current_step_name: current_step.and_then(|i| snapshot_step_name(&snapshot, i)),
+                started_at: row.get(4)?,
+                ended_at: row.get(5)?,
+                run_count: row.get(8)?,
+                cost_usd: row.get(9)?,
+                tokens: row.get(10)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+fn session_detail(conn: &Connection, id: &str) -> Result<SessionDetail, String> {
+    let (pipeline_id, status, working_dir, current_step, started_at, ended_at, snapshot_json, cost_usd, tokens) =
+        conn.query_row(
+            "SELECT pipeline_id, status, working_dir, current_step, started_at, ended_at,
+                    pipeline_snapshot_json, cost_usd, tokens
+             FROM sessions WHERE id = ?1",
+            params![id],
+            |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, f64>(7)?,
+                    row.get::<_, i64>(8)?,
+                ))
+            },
+        )
+        .map_err(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => format!("Session '{id}' not found"),
+            other => other.to_string(),
+        })?;
+
+    let snapshot: PipelineDefinition =
+        serde_json::from_str(&snapshot_json).map_err(|e| e.to_string())?;
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, step_index, iteration, name, kind, status, exit_code, log_path,
+                    started_at, ended_at, cost_usd, tokens
+             FROM step_runs WHERE session_id = ?1 ORDER BY started_at ASC",
+        )
+        .map_err(|e| e.to_string())?;
+    let step_runs = stmt
+        .query_map(params![id], |row| {
+            Ok(StepRunRecord {
+                id: row.get(0)?,
+                step_index: row.get(1)?,
+                iteration: row.get(2)?,
+                name: row.get(3)?,
+                kind: row.get(4)?,
+                status: row.get(5)?,
+                exit_code: row.get(6)?,
+                log_path: row.get(7)?,
+                started_at: row.get(8)?,
+                ended_at: row.get(9)?,
+                cost_usd: row.get(10)?,
+                tokens: row.get(11)?,
+            })
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+
+    let mut astmt = conn
+        .prepare(
+            "SELECT id, step_run_id, kind, path, meta_json FROM artifacts
+             WHERE session_id = ?1 ORDER BY rowid ASC",
+        )
+        .map_err(|e| e.to_string())?;
+    let artifacts = astmt
+        .query_map(params![id], |row| {
+            Ok(ArtifactRecord {
+                id: row.get(0)?,
+                step_run_id: row.get(1)?,
+                kind: row.get(2)?,
+                path: row.get(3)?,
+                meta_json: row.get(4)?,
+            })
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+
+    let branch = working_dir
+        .as_deref()
+        .and_then(|d| crate::git::current_branch(std::path::Path::new(d)));
+
+    Ok(SessionDetail {
+        id: id.to_string(),
+        pipeline_id,
+        name: snapshot.name.clone(),
+        status,
+        working_dir,
+        branch,
+        current_step,
+        started_at,
+        ended_at,
+        cost_usd,
+        tokens,
+        snapshot,
+        step_runs,
+        artifacts,
+    })
+}
+
+fn log_path_of(conn: &Connection, step_run_id: &str) -> Result<Option<String>, String> {
+    conn.query_row(
+        "SELECT log_path FROM step_runs WHERE id = ?1",
+        params![step_run_id],
+        |row| row.get(0),
+    )
+    .map_err(|e| match e {
+        rusqlite::Error::QueryReturnedNoRows => format!("Step run '{step_run_id}' not found"),
+        other => other.to_string(),
+    })
+}
+
+fn artifact_path_of(conn: &Connection, artifact_id: &str) -> Result<String, String> {
+    conn.query_row(
+        "SELECT path FROM artifacts WHERE id = ?1",
+        params![artifact_id],
+        |row| row.get(0),
+    )
+    .map_err(|e| match e {
+        rusqlite::Error::QueryReturnedNoRows => format!("Artifact '{artifact_id}' not found"),
+        other => other.to_string(),
+    })
+}
+
+// ---- Tauri command wrappers ----
+
+#[tauri::command]
+pub fn list_sessions(state: tauri::State<'_, Db>) -> Result<Vec<SessionSummary>, String> {
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    sessions(&conn)
+}
+
+#[tauri::command]
+pub fn get_session(state: tauri::State<'_, Db>, id: String) -> Result<SessionDetail, String> {
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    session_detail(&conn, &id)
+}
+
+/// Read a step's captured output from its on-disk log file.
+#[tauri::command]
+pub fn read_step_log(state: tauri::State<'_, Db>, step_run_id: String) -> Result<String, String> {
+    let path = {
+        let conn = state.0.lock().map_err(|e| e.to_string())?;
+        log_path_of(&conn, &step_run_id)?
+    };
+    match path {
+        Some(p) => std::fs::read_to_string(&p).or_else(|_| Ok(String::new())),
+        None => Ok(String::new()),
+    }
+}
+
+/// Open a path in the user's editor (configurable via the `editor_cmd` setting,
+/// default `code`). Used for the session's worktree.
+#[tauri::command]
+pub fn open_in_editor(state: tauri::State<'_, Db>, path: String) -> Result<(), String> {
+    let editor = {
+        let conn = state.0.lock().map_err(|e| e.to_string())?;
+        crate::settings::get(&conn, "editor_cmd").unwrap_or_else(|| "code".to_string())
+    };
+    std::process::Command::new(&editor)
+        .arg(&path)
+        .spawn()
+        .map_err(|e| format!("Couldn't launch '{editor}': {e}. Set editor_cmd in Settings."))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn delete_session(state: tauri::State<'_, Db>, id: String) -> Result<(), String> {
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    conn.execute("DELETE FROM sessions WHERE id = ?1", params![id])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn read_artifact(state: tauri::State<'_, Db>, artifact_id: String) -> Result<String, String> {
+    let path = {
+        let conn = state.0.lock().map_err(|e| e.to_string())?;
+        artifact_path_of(&conn, &artifact_id)?
+    };
+    std::fs::read_to_string(&path).or_else(|_| Ok(String::new()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::run_migrations;
+
+    fn mem() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        conn
+    }
+
+    fn snapshot() -> String {
+        serde_json::json!({
+            "name": "demo",
+            "env": {},
+            "roles": [],
+            "steps": [ { "id": "s1", "name": "build", "kind": { "type": "command", "command": "x", "shell": "auto", "env": {}, "success": { "match": "exit_zero" } } } ]
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn list_and_detail() {
+        let conn = mem();
+        let sid = create_session(&conn, None, &snapshot(), Some("/tmp")).unwrap();
+        let run = start_step_run(&conn, &sid, 0, 0, "build", "command").unwrap();
+        finish_step_run(&conn, &run, "passed", Some(0), Some("/tmp/x.log"), 0.0, 0).unwrap();
+        finish_session(&conn, &sid, "completed").unwrap();
+
+        let list = sessions(&conn).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "demo");
+        assert_eq!(list[0].total_steps, 1);
+        assert_eq!(list[0].run_count, 1);
+        assert_eq!(list[0].status, "completed");
+
+        let detail = session_detail(&conn, &sid).unwrap();
+        assert_eq!(detail.step_runs.len(), 1);
+        assert_eq!(detail.step_runs[0].status, "passed");
+        assert_eq!(detail.step_runs[0].exit_code, Some(0));
+        assert_eq!(log_path_of(&conn, &run).unwrap().as_deref(), Some("/tmp/x.log"));
+    }
+
+    #[test]
+    fn interrupted_on_reboot() {
+        let conn = mem();
+        let sid = create_session(&conn, None, &snapshot(), None).unwrap();
+        let run = start_step_run(&conn, &sid, 0, 0, "build", "command").unwrap();
+        // Simulates a crash: session + step left "running".
+        mark_interrupted(&conn).unwrap();
+
+        assert_eq!(sessions(&conn).unwrap()[0].status, "interrupted");
+        let detail = session_detail(&conn, &sid).unwrap();
+        assert_eq!(detail.status, "interrupted");
+        assert_eq!(detail.step_runs[0].status, "interrupted");
+        let _ = run;
+    }
+
+    #[test]
+    fn waiting_sessions_are_interrupted_on_reboot() {
+        let conn = mem();
+        let sid = create_session(&conn, None, &snapshot(), None).unwrap();
+        // Paused at a checkpoint when the app exited.
+        set_status(&conn, &sid, "waiting").unwrap();
+        mark_interrupted(&conn).unwrap();
+        assert_eq!(session_detail(&conn, &sid).unwrap().status, "interrupted");
+    }
+
+    #[test]
+    fn cost_rolls_up_and_resume_state_round_trips() {
+        let conn = mem();
+        let sid = create_session(&conn, None, &snapshot(), Some("/repo")).unwrap();
+        set_run_vars(&conn, &sid, r#"{"task":"do X"}"#).unwrap();
+        set_current_step(&conn, &sid, 1).unwrap();
+
+        // Two leaf steps with spend + one zero-cost container row.
+        let a = start_step_run(&conn, &sid, 0, 0, "agent", "agent").unwrap();
+        finish_step_run(&conn, &a, "passed", None, None, 0.03, 1200).unwrap();
+        let b = start_step_run(&conn, &sid, 1, 0, "agent", "agent").unwrap();
+        finish_step_run(&conn, &b, "passed", None, None, 0.05, 800).unwrap();
+        let c = start_step_run(&conn, &sid, 1, 0, "loop", "loop").unwrap();
+        finish_step_run(&conn, &c, "passed", None, None, 0.0, 0).unwrap();
+        finish_session(&conn, &sid, "completed").unwrap();
+
+        let detail = session_detail(&conn, &sid).unwrap();
+        assert!((detail.cost_usd - 0.08).abs() < 1e-9);
+        assert_eq!(detail.tokens, 2000);
+        assert_eq!(sessions(&conn).unwrap()[0].tokens, 2000);
+
+        // Resume state is recoverable.
+        let (status, snap, wd, step, vars, _rs) = load_for_resume(&conn, &sid).unwrap();
+        assert_eq!(status, "completed");
+        assert!(snap.contains("demo"));
+        assert_eq!(wd.as_deref(), Some("/repo"));
+        assert_eq!(step, 1);
+        assert_eq!(vars.as_deref(), Some(r#"{"task":"do X"}"#));
+    }
+}

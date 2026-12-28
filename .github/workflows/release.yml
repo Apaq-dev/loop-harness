@@ -1,0 +1,44 @@
+name: release
+
+# Builds the Windows installers and attaches them to a GitHub Release.
+# Runs ONLY when you push a version tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`)
+# or trigger it manually — never on normal commits, so it doesn't burn CI minutes.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write # needed to create the release + upload the installers
+
+jobs:
+  build:
+    runs-on: windows-latest # -> .msi (WiX) + -setup.exe (NSIS)
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install frontend deps
+        run: npm ci
+
+      # Builds the frontend (via the config's beforeBuildCommand) + the Rust app,
+      # bundles the Windows installers, and uploads them to a DRAFT release.
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: "loop-harness ${{ github.ref_name }}"
+          releaseDraft: true
+          prerelease: false

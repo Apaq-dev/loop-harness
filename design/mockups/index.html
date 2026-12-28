@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Loop Harness — Beautify mockups</title>
+<style>
+  :root{--accent:#5b5bd6;--accent-text:#4a46c4}
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;font-family:"Inter",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    background:radial-gradient(120% 90% at 50% 0%,#20223a,#0d0f14);color:#e7eaf1;
+    -webkit-font-smoothing:antialiased;display:flex;flex-direction:column;align-items:center;padding:56px 24px}
+  .mark{width:52px;height:52px;border-radius:14px;background:#201f3c;color:#aeadf7;display:flex;align-items:center;
+    justify-content:center;font-family:ui-monospace,Menlo,monospace;font-weight:700;font-size:20px;letter-spacing:.04em;
+    border:1px solid #333848;margin-bottom:16px}
+  h1{font-size:26px;margin:0 0 4px;letter-spacing:-.01em}
+  p.sub{margin:0 0 32px;color:#9aa2b3;font-size:14px;text-align:center;max-width:460px}
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;width:100%;max-width:820px}
+  a.card{display:block;text-decoration:none;color:inherit;background:#151822;border:1px solid #242836;
+    border-radius:14px;padding:20px;transition:border-color .14s,transform .08s,box-shadow .14s}
+  a.card:hover{border-color:var(--accent);transform:translateY(-2px);box-shadow:0 10px 30px -12px rgba(0,0,0,.7)}
+  .card .n{font-size:11px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:#aeadf7;margin-bottom:10px}
+  .card h2{font-size:17px;margin:0 0 6px}
+  .card p{margin:0;font-size:13px;color:#9aa2b3;line-height:1.5}
+  .foot{margin-top:34px;font-size:13px}
+  .foot a{color:#aeadf7;font-weight:600;text-decoration:none}
+  .foot a:hover{text-decoration:underline}
+</style>
+</head>
+<body>
+  <div class="mark">LH</div>
+  <h1>Loop Harness — Beautify</h1>
+  <p class="sub">A drop-in visual refresh: indigo-violet accent, cool neutrals, cohesive status colors. Light &amp; dark. Static mockups, no build.</p>
+
+  <div class="cards">
+    <a class="card" href="shell.html">
+      <div class="n">01 · Shell</div>
+      <h2>App shell</h2>
+      <p>Rail, topbar, statusbar and empty body — the chrome that frames everything.</p>
+    </a>
+    <a class="card" href="sessions.html">
+      <div class="n">02 · Dashboard</div>
+      <h2>Sessions</h2>
+      <p>Blocked / Running / Recent groups, card grid and the compact-row density variant.</p>
+    </a>
+    <a class="card" href="new-session.html">
+      <div class="n">03 · Drill-down</div>
+      <h2>New session</h2>
+      <p>Prompt box, loop picker and "just chat" — the start-a-run flow.</p>
+    </a>
+    <a class="card" href="session-detail.html">
+      <div class="n">04 · Drill-down</div>
+      <h2>Session detail</h2>
+      <p>Header actions, worktree bar, loop graph, step-run logs, collapsible per-file diff, and the blocked continue banner.</p>
+    </a>
+    <a class="card" href="loops.html">
+      <div class="n">05 · Panel</div>
+      <h2>Loops</h2>
+      <p>Recipe list, recipes-folder controls, and the structured + raw-JSON loop editor.</p>
+    </a>
+    <a class="card" href="experts.html">
+      <div class="n">06 · Panel</div>
+      <h2>Experts</h2>
+      <p>Expert personas, the edit form, and per-expert memory with kind badges.</p>
+    </a>
+    <a class="card" href="knowledge.html">
+      <div class="n">07 · Panel</div>
+      <h2>Knowledge</h2>
+      <p>Project selector, convention / fix / pitfall / pref entries, and the add form.</p>
+    </a>
+    <a class="card" href="settings.html">
+      <div class="n">08 · Panel</div>
+      <h2>Settings</h2>
+      <p>Repo, recipes, editor, crash recovery, MCP control, GitLab, and agent status.</p>
+    </a>
+  </div>
+
+  <p class="foot">Full spec: <a href="../BEAUTIFY.md">BEAUTIFY.md</a></p>
+</body>
+</html>

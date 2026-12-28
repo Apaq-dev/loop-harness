@@ -1,0 +1,939 @@
+//! Pipeline run orchestration + the loop engine.
+//!
+//! `run_pipeline` executes a pipeline's top-level steps in order. Leaf steps
+//! (`command`/`gate`/`agent`) are run by `exec_step`; `loop` steps are run by
+//! `exec_loop`, which repeats its children until the gate passes or a
+//! termination condition trips, resuming agent sessions and feeding the gate's
+//! output back as the next prompt. DB locks are held only in short synchronous
+//! scopes — never across an `.await`.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager};
+use tokio::sync::{oneshot, Semaphore};
+use uuid::Uuid;
+
+use crate::agent::{self, AgentRun};
+use crate::db::Db;
+use crate::executor;
+use crate::git;
+use crate::knowledge;
+use crate::power;
+
+/// Per-session cancellation flags, managed as Tauri state so `stop_session` can
+/// signal a run started by `run_pipeline`.
+#[derive(Default)]
+pub struct Cancels(pub Mutex<HashMap<String, Arc<AtomicBool>>>);
+
+/// A paused run waiting at a `wait` checkpoint: the runner awaits `notify`;
+/// `continue_session` stores optional steering text and wakes it.
+pub struct WaitSignal {
+    pub notify: tokio::sync::Notify,
+    pub guidance: Mutex<Option<String>>,
+}
+
+/// Per-session wait signals (session_id -> signal while paused at a checkpoint).
+#[derive(Default)]
+pub struct Waits(pub Mutex<HashMap<String, Arc<WaitSignal>>>);
+
+/// Resume a session paused at a `wait` checkpoint, optionally with steering text
+/// that later agent steps can reference as `{{guidance}}`.
+#[tauri::command]
+pub fn continue_session(
+    app: AppHandle,
+    session_id: String,
+    guidance: Option<String>,
+) -> Result<(), String> {
+    let reg = app.state::<Waits>();
+    let map = reg.0.lock().map_err(|e| e.to_string())?;
+    if let Some(sig) = map.get(&session_id) {
+        *sig.guidance.lock().map_err(|e| e.to_string())? = guidance;
+        sig.notify.notify_one();
+    }
+    Ok(())
+}
+
+/// Options for a run. Defaults = foreground single run with no isolation.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct RunOpts {
+    /// Run in an isolated git worktree + branch (requires the working dir to be a repo).
+    pub worktree: bool,
+    /// Substituted into agent prompts as `{{key}}` (e.g. `task` for multi-issue batches).
+    pub vars: BTreeMap<String, String>,
+}
+
+/// Replace `{{key}}` placeholders in a prompt with the run's variables.
+fn substitute(template: &str, vars: &BTreeMap<String, String>) -> String {
+    let mut out = template.to_string();
+    for (k, v) in vars {
+        out = out.replace(&format!("{{{{{k}}}}}"), v);
+    }
+    out
+}
+
+/// Request cooperative cancellation of a running session. The active step
+/// finishes, then the run stops and is marked `cancelled`.
+#[tauri::command]
+pub fn stop_session(app: AppHandle, session_id: String) -> Result<(), String> {
+    let reg = app.state::<Cancels>();
+    let map = reg.0.lock().map_err(|e| e.to_string())?;
+    if let Some(flag) = map.get(&session_id) {
+        flag.store(true, Ordering::Relaxed);
+    }
+    Ok(())
+}
+use crate::model::{
+    GateSource, LoopStep, ParallelStep, PipelineDefinition, Step, StepKind, Termination,
+};
+use crate::{pipeline, session};
+
+#[derive(Clone, Serialize)]
+struct StepEvent {
+    session_id: String,
+    step_run_id: String,
+    step_index: usize,
+    iteration: i64,
+    name: String,
+    kind: &'static str,
+    status: String,
+    exit_code: Option<i32>,
+}
+
+#[derive(Clone, Serialize)]
+struct StatusEvent {
+    session_id: String,
+    status: String,
+}
+
+struct Ctx<'a> {
+    app: &'a AppHandle,
+    session_id: &'a str,
+    sessions_dir: &'a Path,
+    default_cwd: &'a Path,
+    def: &'a PipelineDefinition,
+    cancel: &'a AtomicBool,
+    vars: &'a BTreeMap<String, String>,
+    /// Knowledge-base key for this run (the pipeline's working dir or "default").
+    project: &'a str,
+    /// Latest steering text from a `wait` checkpoint; substituted as `{{guidance}}`.
+    guidance: &'a Mutex<String>,
+}
+
+struct StepOutcome {
+    status: String,
+    /// Combined output (command/gate) used as loop feedback; empty for agents.
+    captured: String,
+    cost_usd: f64,
+    tokens: u64,
+}
+
+/// Checkpoint of an in-progress loop, persisted each iteration so a resumed run
+/// continues mid-loop with its agent threads and budget intact.
+#[derive(Serialize, Deserialize, Default, Clone)]
+struct LoopResume {
+    /// Iterations already completed.
+    iteration: u32,
+    /// child step id -> the `claude` session id to `--resume`.
+    agent_sessions: BTreeMap<String, String>,
+    /// child step ids that have run at least once (→ use the feedback prompt).
+    used: Vec<String>,
+    cost_usd: f64,
+    tokens: u64,
+    last_gate_output: String,
+}
+
+/// Which top-level step the checkpoint belongs to, plus its loop state.
+#[derive(Serialize, Deserialize, Clone)]
+struct RunResume {
+    step_index: usize,
+    loop_state: LoopResume,
+}
+
+fn pass_fail(passed: bool) -> String {
+    if passed { "passed" } else { "failed" }.to_string()
+}
+
+fn kind_name(kind: &StepKind) -> &'static str {
+    match kind {
+        StepKind::Command(_) => "command",
+        StepKind::Agent(_) => "agent",
+        StepKind::Gate(_) => "gate",
+        StepKind::Loop(_) => "loop",
+        StepKind::Parallel(_) => "parallel",
+        StepKind::Wait(_) => "wait",
+    }
+}
+
+/// Lock the DB for one short synchronous operation. Never call across `.await`.
+fn with_conn<R>(
+    app: &AppHandle,
+    f: impl FnOnce(&Connection) -> Result<R, String>,
+) -> Result<R, String> {
+    let st = app.state::<Db>();
+    let conn = st.inner().0.lock().map_err(|e| e.to_string())?;
+    f(&conn)
+}
+
+/// Build the prompt for an agent retry inside a loop from the gate's output.
+fn feedback_prompt(template: Option<&str>, gate_output: &str) -> String {
+    match template {
+        Some(tpl) if !tpl.trim().is_empty() => tpl.replace("{{gate_output}}", gate_output),
+        _ => format!(
+            "The checks did not pass. Output:\n\n{gate_output}\n\nPlease fix the issues so the checks pass."
+        ),
+    }
+}
+
+/// Whether any budget-based termination condition has tripped.
+fn budget_exceeded(term: &Termination, elapsed_secs: u64, cost: f64, tokens: u64) -> bool {
+    term.time_budget_secs.is_some_and(|s| elapsed_secs >= s)
+        || term.cost_budget_usd.is_some_and(|c| cost >= c)
+        || term.token_budget.is_some_and(|t| tokens >= t)
+}
+
+/// Run one leaf step (command/gate/agent). Creates + finishes its own step_run
+/// row and emits running/final `run:step` events. `agent_run` must be provided
+/// for agent steps (the caller owns session/prompt decisions).
+async fn exec_step(
+    ctx: &Ctx<'_>,
+    step: &Step,
+    step_index: usize,
+    iteration: i64,
+    agent_run: Option<&AgentRun<'_>>,
+) -> Result<StepOutcome, String> {
+    let kind = kind_name(&step.kind);
+    let step_run_id = with_conn(ctx.app, |c| {
+        session::start_step_run(c, ctx.session_id, step_index as i64, iteration, &step.name, kind)
+    })?;
+    emit_step(ctx, &step_run_id, step_index, iteration, &step.name, kind, "running", None);
+
+    let log_path = ctx.sessions_dir.join(format!("{step_run_id}.log"));
+    let log_str = || log_path.to_string_lossy().into_owned();
+
+    let mut outcome = StepOutcome {
+        status: "skipped".into(),
+        captured: String::new(),
+        cost_usd: 0.0,
+        tokens: 0,
+    };
+    let mut exit_code: Option<i32> = None;
+    let mut log_ref: Option<String> = None;
+
+    match &step.kind {
+        StepKind::Command(cmd) => {
+            let o = executor::run_command(ctx.app, ctx.session_id, &step_run_id, cmd, ctx.default_cwd, &log_path)
+                .await
+                .map_err(|e| e.to_string())?;
+            outcome.status = pass_fail(o.passed);
+            outcome.captured = o.captured;
+            exit_code = o.exit_code;
+            log_ref = Some(log_str());
+        }
+        StepKind::Gate(g) => match &g.source {
+            GateSource::Command(cmd) => {
+                let o = executor::run_command(ctx.app, ctx.session_id, &step_run_id, cmd, ctx.default_cwd, &log_path)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                outcome.status = pass_fail(o.passed);
+                outcome.captured = o.captured;
+                exit_code = o.exit_code;
+                log_ref = Some(log_str());
+            }
+            GateSource::GitlabMr(m) => {
+                let project = substitute(&m.project, ctx.vars);
+                let mr_raw = substitute(&m.mr_iid, ctx.vars);
+                let mr_iid: i64 = mr_raw
+                    .trim()
+                    .trim_start_matches('!')
+                    .parse()
+                    .map_err(|_| format!("MR gate: invalid mr_iid '{mr_raw}'"))?;
+                let (passed, captured) = crate::gitlab::poll_mr_gate(
+                    ctx.app,
+                    ctx.session_id,
+                    &step_run_id,
+                    &project,
+                    mr_iid,
+                    m.poll_secs,
+                    m.timeout_secs,
+                    m.require_threads_resolved,
+                    ctx.cancel,
+                    &log_path,
+                )
+                .await?;
+                outcome.status = pass_fail(passed);
+                outcome.captured = captured;
+                log_ref = Some(log_str());
+            }
+        },
+        StepKind::Agent(a) => match ctx.def.roles.iter().find(|r| r.id == a.role_id) {
+            Some(role) => {
+                // Fall back to a fresh, non-resumed session if the caller didn't supply one
+                // (e.g. agent children of a parallel block). Apply variable substitution.
+                let fresh = Uuid::new_v4().to_string();
+                let fallback_prompt = substitute(&a.prompt, ctx.vars);
+                let default_run = AgentRun {
+                    claude_session: &fresh,
+                    resume: false,
+                    prompt: &fallback_prompt,
+                };
+                let picked = agent_run.unwrap_or(&default_run);
+                // Fold in any steering text from a wait checkpoint.
+                let guidance = ctx.guidance.lock().map(|g| g.clone()).unwrap_or_default();
+                let steered_prompt = picked.prompt.replace("{{guidance}}", &guidance);
+                let run = &AgentRun {
+                    claude_session: picked.claude_session,
+                    resume: picked.resume,
+                    prompt: &steered_prompt,
+                };
+                // Inject project knowledge + (if the role is an expert) the
+                // expert's prompt and memory into the system prompt.
+                let role_id = a.role_id.clone();
+                let query = run.prompt.to_string();
+                let kn_text = with_conn(ctx.app, |c| {
+                    let proj = knowledge::retrieve(c, ctx.project, &query, 5)?;
+                    let mut text = knowledge::format_for_prompt(&proj).unwrap_or_default();
+                    if let Some(expert) = crate::experts::context_for(c, &role_id, &query) {
+                        if !text.is_empty() {
+                            text.push_str("\n\n");
+                        }
+                        text.push_str(&expert);
+                    }
+                    Ok(if text.trim().is_empty() { None } else { Some(text) })
+                })?;
+                let o = agent::run_agent(
+                    ctx.app,
+                    ctx.session_id,
+                    &step_run_id,
+                    a,
+                    role,
+                    ctx.default_cwd,
+                    ctx.def.default_model.as_deref(),
+                    &log_path,
+                    run,
+                    kn_text.as_deref(),
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+                with_conn(ctx.app, |c| {
+                    session::set_agent_session_id(c, ctx.session_id, &o.session_id)
+                })?;
+                outcome.status = pass_fail(o.passed);
+                outcome.cost_usd = o.cost_usd;
+                outcome.tokens = o.tokens;
+                exit_code = o.exit_code;
+                log_ref = Some(log_str());
+            }
+            None => outcome.status = "failed".into(),
+        },
+        StepKind::Wait(w) => {
+            // Pause until the dev continues (optionally with steering text).
+            let sig = Arc::new(WaitSignal {
+                notify: tokio::sync::Notify::new(),
+                guidance: Mutex::new(None),
+            });
+            ctx.app
+                .state::<Waits>()
+                .0
+                .lock()
+                .map_err(|e| e.to_string())?
+                .insert(ctx.session_id.to_string(), sig.clone());
+
+            if let Some(msg) = &w.message {
+                let _ = ctx.app.emit(
+                    "run:log",
+                    executor::LogEvent {
+                        session_id: ctx.session_id.to_string(),
+                        step_run_id: step_run_id.clone(),
+                        stream: "agent",
+                        line: format!("[checkpoint] {msg}"),
+                    },
+                );
+            }
+            with_conn(ctx.app, |c| session::set_status(c, ctx.session_id, "waiting"))?;
+            emit_status(ctx.app, ctx.session_id, "waiting");
+
+            sig.notify.notified().await;
+
+            if let Ok(mut g) = sig.guidance.lock() {
+                if let Some(text) = g.take() {
+                    if let Ok(mut gv) = ctx.guidance.lock() {
+                        *gv = text;
+                    }
+                }
+            }
+            ctx.app
+                .state::<Waits>()
+                .0
+                .lock()
+                .map_err(|e| e.to_string())?
+                .remove(ctx.session_id);
+            with_conn(ctx.app, |c| session::set_status(c, ctx.session_id, "running"))?;
+            emit_status(ctx.app, ctx.session_id, "running");
+            outcome.status = "passed".into();
+        }
+        // Containers (loop/parallel) are run by exec_loop/exec_parallel, not here.
+        StepKind::Loop(_) | StepKind::Parallel(_) => outcome.status = "skipped".into(),
+    }
+
+    with_conn(ctx.app, |c| {
+        session::finish_step_run(
+            c,
+            &step_run_id,
+            &outcome.status,
+            exit_code,
+            log_ref.as_deref(),
+            outcome.cost_usd,
+            outcome.tokens,
+        )
+    })?;
+    emit_step(ctx, &step_run_id, step_index, iteration, &step.name, kind, &outcome.status, exit_code);
+
+    Ok(outcome)
+}
+
+/// Run a loop step: repeat children until the gate passes or a termination
+/// condition trips. Returns whether the loop succeeded (gate passed).
+async fn exec_loop(
+    ctx: &Ctx<'_>,
+    loop_step: &LoopStep,
+    step_index: usize,
+    resume: Option<LoopResume>,
+) -> Result<bool, String> {
+    let term = &loop_step.termination;
+    let max = term.max_iterations.unwrap_or(u32::MAX);
+    let start = Instant::now();
+
+    // Stable claude session per agent child so retries resume the same context.
+    // On a resume, these are restored from the checkpoint so iteration count,
+    // agent threads, and budget continue rather than restart.
+    let r = resume.unwrap_or_default();
+    let mut agent_sessions: HashMap<String, String> = r.agent_sessions.into_iter().collect();
+    let mut used: HashSet<String> = r.used.into_iter().collect();
+    let mut total_cost = r.cost_usd;
+    let mut total_tokens = r.tokens;
+    let mut last_gate_output = r.last_gate_output;
+    let mut iteration: u32 = r.iteration;
+
+    loop {
+        iteration += 1;
+        if iteration > max {
+            return Ok(false); // exhausted without the gate passing
+        }
+        if ctx.cancel.load(Ordering::Relaxed) {
+            return Ok(false); // cancelled; run_pipeline marks the session
+        }
+
+        let mut gate_passed: Option<bool> = None;
+        let mut all_passed = true;
+
+        for (ci, child) in loop_step.steps.iter().enumerate() {
+            let outcome = match &child.kind {
+                StepKind::Agent(a) => {
+                    let csess = agent_sessions
+                        .entry(child.id.clone())
+                        .or_insert_with(|| Uuid::new_v4().to_string())
+                        .clone();
+                    let resume = used.contains(&child.id);
+                    let prompt = if resume {
+                        feedback_prompt(loop_step.feedback_prompt.as_deref(), &last_gate_output)
+                    } else {
+                        substitute(&a.prompt, ctx.vars)
+                    };
+                    used.insert(child.id.clone());
+                    let run = AgentRun {
+                        claude_session: &csess,
+                        resume,
+                        prompt: &prompt,
+                    };
+                    exec_step(ctx, child, ci, iteration as i64, Some(&run)).await?
+                }
+                StepKind::Parallel(p) => {
+                    exec_parallel(ctx, &child.name, p, ci, iteration as i64).await?
+                }
+                _ => exec_step(ctx, child, ci, iteration as i64, None).await?,
+            };
+
+            total_cost += outcome.cost_usd;
+            total_tokens += outcome.tokens;
+            if outcome.status != "passed" {
+                all_passed = false;
+            }
+            if Some(&child.id) == loop_step.gate_step_id.as_ref() {
+                gate_passed = Some(outcome.status == "passed");
+                last_gate_output = outcome.captured.clone();
+            }
+        }
+
+        let passed = match &loop_step.gate_step_id {
+            Some(_) => gate_passed.unwrap_or(false),
+            None => all_passed,
+        };
+        if passed {
+            return Ok(true);
+        }
+
+        // Checkpoint after each completed iteration so a crash resumes at the
+        // next iteration with the same agent threads + budget.
+        let checkpoint = RunResume {
+            step_index,
+            loop_state: LoopResume {
+                iteration,
+                agent_sessions: agent_sessions.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+                used: used.iter().cloned().collect(),
+                cost_usd: total_cost,
+                tokens: total_tokens,
+                last_gate_output: last_gate_output.clone(),
+            },
+        };
+        if let Ok(j) = serde_json::to_string(&checkpoint) {
+            let _ = with_conn(ctx.app, |c| session::set_resume_state(c, ctx.session_id, Some(&j)));
+        }
+
+        // Budget-based termination (checked after a full iteration).
+        if budget_exceeded(term, start.elapsed().as_secs(), total_cost, total_tokens) {
+            return Ok(false);
+        }
+    }
+}
+
+/// Run a parallel step: its children execute concurrently (fan-out of experts).
+/// Passes when every child passes. Agent children each get a fresh session.
+async fn exec_parallel(
+    ctx: &Ctx<'_>,
+    name: &str,
+    parallel: &ParallelStep,
+    step_index: usize,
+    iteration: i64,
+) -> Result<StepOutcome, String> {
+    let step_run_id = with_conn(ctx.app, |c| {
+        session::start_step_run(c, ctx.session_id, step_index as i64, iteration, name, "parallel")
+    })?;
+    emit_step(ctx, &step_run_id, step_index, iteration, name, "parallel", "running", None);
+
+    // Fan out: run every child concurrently. Agent/command subprocesses run in
+    // real parallel; the async layer just multiplexes their I/O.
+    let futures = parallel
+        .steps
+        .iter()
+        .enumerate()
+        .map(|(ci, child)| exec_step(ctx, child, ci, iteration, None));
+    let results = futures::future::join_all(futures).await;
+
+    let mut passed = true;
+    let mut cost_usd = 0.0;
+    let mut tokens = 0u64;
+    for r in results {
+        let o = r?;
+        if o.status != "passed" {
+            passed = false;
+        }
+        cost_usd += o.cost_usd;
+        tokens += o.tokens;
+    }
+
+    // Container row stores 0 spend; the children's leaf rows already carry it,
+    // so the session total (SUM of leaves) isn't double-counted.
+    with_conn(ctx.app, |c| {
+        session::finish_step_run(c, &step_run_id, &pass_fail(passed), None, None, 0.0, 0)
+    })?;
+    emit_step(ctx, &step_run_id, step_index, iteration, name, "parallel", &pass_fail(passed), None);
+
+    Ok(StepOutcome {
+        status: pass_fail(passed),
+        captured: String::new(),
+        cost_usd,
+        tokens,
+    })
+}
+
+fn emit_step(
+    ctx: &Ctx,
+    step_run_id: &str,
+    step_index: usize,
+    iteration: i64,
+    name: &str,
+    kind: &'static str,
+    status: &str,
+    exit_code: Option<i32>,
+) {
+    let _ = ctx.app.emit(
+        "run:step",
+        StepEvent {
+            session_id: ctx.session_id.to_string(),
+            step_run_id: step_run_id.to_string(),
+            step_index,
+            iteration,
+            name: name.to_string(),
+            kind,
+            status: status.to_string(),
+            exit_code,
+        },
+    );
+}
+
+/// Launch a saved pipeline in the background; returns the new session id as
+/// soon as the session row exists (execution continues asynchronously).
+#[tauri::command]
+pub async fn run_pipeline(
+    app: AppHandle,
+    pipeline_id: String,
+    task: Option<String>,
+) -> Result<String, String> {
+    let mut vars = BTreeMap::new();
+    if let Some(t) = task.filter(|t| !t.trim().is_empty()) {
+        vars.insert("task".to_string(), t);
+    }
+    // Isolate runs in a worktree when the working dir is a git repo.
+    let opts = RunOpts { worktree: true, vars };
+    let (tx, rx) = oneshot::channel();
+    tauri::async_runtime::spawn(run_session(app, pipeline_id, opts, Some(tx)));
+    rx.await.map_err(|_| "failed to start session".to_string())
+}
+
+/// Launch one session per title, each with `{{task}}` bound to its title and
+/// (optionally) an isolated git worktree. `max_parallel` caps concurrency.
+#[tauri::command]
+pub fn launch_batch(
+    app: AppHandle,
+    pipeline_id: String,
+    titles: Vec<String>,
+    max_parallel: usize,
+    worktree: bool,
+) -> Result<usize, String> {
+    let sem = Arc::new(Semaphore::new(max_parallel.max(1)));
+    let count = titles.len();
+    for title in titles {
+        let app = app.clone();
+        let pid = pipeline_id.clone();
+        let sem = sem.clone();
+        tauri::async_runtime::spawn(async move {
+            // Wait for a concurrency slot before creating/running the session.
+            let _permit = sem.acquire_owned().await;
+            let mut vars = BTreeMap::new();
+            vars.insert("task".to_string(), title);
+            let opts = RunOpts { worktree, vars };
+            let _ = run_session(app, pid, opts, None).await;
+        });
+    }
+    Ok(count)
+}
+
+/// Create a session row and execute the pipeline. Used both foreground
+/// (via oneshot id handoff) and as a spawned background task.
+pub(crate) async fn run_session(
+    app: AppHandle,
+    pipeline_id: String,
+    opts: RunOpts,
+    id_tx: Option<oneshot::Sender<String>>,
+) -> Result<String, String> {
+    let def = with_conn(&app, |c| Ok(pipeline::fetch(c, &pipeline_id)?.definition))?;
+    let snapshot = serde_json::to_string(&def).map_err(|e| e.to_string())?;
+    // Use the pipeline's working dir, else the repo configured in Settings.
+    let configured_repo = with_conn(&app, |c| {
+        Ok(crate::settings::get(c, crate::settings::REPO_PATH))
+    })?;
+    let base_cwd = def
+        .working_dir
+        .clone()
+        .filter(|d| !d.trim().is_empty())
+        .or(configured_repo)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+
+    let app_data = app.path().app_data_dir().map_err(|e| e.to_string())?;
+
+    // Optionally isolate this session in its own worktree + branch.
+    let mut default_cwd = base_cwd.clone();
+    if opts.worktree && git::is_repo(&base_cwd) {
+        let wt_id = Uuid::new_v4().to_string();
+        let wt_path = app_data.join("worktrees").join(&wt_id);
+        let _ = std::fs::create_dir_all(wt_path.parent().unwrap());
+        let branch = format!("loop/{}", &wt_id[..8]);
+        match git::create_worktree(&base_cwd, &wt_path, &branch) {
+            Ok(()) => default_cwd = wt_path,
+            Err(e) => eprintln!("worktree isolation unavailable, using base dir: {e}"),
+        }
+    }
+
+    let session_id = with_conn(&app, |c| {
+        session::create_session(
+            c,
+            Some(&pipeline_id),
+            &snapshot,
+            default_cwd.to_str(),
+        )
+    })?;
+    // Persist the run variables so the session can be resumed after a restart.
+    let vars_json = serde_json::to_string(&opts.vars).unwrap_or_default();
+    with_conn(&app, |c| session::set_run_vars(c, &session_id, &vars_json))?;
+    if let Some(tx) = id_tx {
+        let _ = tx.send(session_id.clone());
+    }
+    drive(app, session_id, def, default_cwd, opts.vars, 0, None).await
+}
+
+/// The core execution loop, shared by fresh runs and resumes: run `def.steps`
+/// from `start_index`, capture the session diff, and finalize the session.
+async fn drive(
+    app: AppHandle,
+    session_id: String,
+    def: PipelineDefinition,
+    default_cwd: PathBuf,
+    vars: BTreeMap<String, String>,
+    start_index: usize,
+    resume: Option<RunResume>,
+) -> Result<String, String> {
+    let app_data = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    emit_status(&app, &session_id, "running");
+
+    // Keep the machine awake for the duration of the run.
+    let _awake = power::KeepAwake::acquire("loop-harness session");
+
+    // Register a cancellation flag so stop_session can interrupt us.
+    let cancel = Arc::new(AtomicBool::new(false));
+    app.state::<Cancels>()
+        .0
+        .lock()
+        .map_err(|e| e.to_string())?
+        .insert(session_id.clone(), cancel.clone());
+
+    // Baseline for the session diff (M7): the commit the working dir starts at.
+    let git_repo = git::is_repo(&default_cwd);
+    let git_base = if git_repo { git::head_sha(&default_cwd) } else { None };
+
+    let sessions_dir = app_data.join("sessions").join(&session_id);
+    // Knowledge is keyed by the pipeline's working dir (base, not the worktree).
+    let project = knowledge::project_key(def.working_dir.as_deref());
+    let guidance = Mutex::new(String::new());
+
+    let ctx = Ctx {
+        app: &app,
+        session_id: &session_id,
+        sessions_dir: &sessions_dir,
+        default_cwd: &default_cwd,
+        def: &def,
+        cancel: &cancel,
+        vars: &vars,
+        project: &project,
+        guidance: &guidance,
+    };
+
+    let mut overall_ok = true;
+    let mut cancelled = false;
+    // On a resume, steps before `start_index` already ran; continue from there.
+    for (i, step) in def.steps.iter().enumerate().skip(start_index) {
+        if cancel.load(Ordering::Relaxed) {
+            cancelled = true;
+            break;
+        }
+        with_conn(&app, |c| session::set_current_step(c, &session_id, i as i64))?;
+
+        let failed = match &step.kind {
+            StepKind::Loop(l) => {
+                // The loop gets a container step_run summarizing its result.
+                let step_run_id = with_conn(&app, |c| {
+                    session::start_step_run(c, &session_id, i as i64, 0, &step.name, "loop")
+                })?;
+                emit_step(&ctx, &step_run_id, i, 0, &step.name, "loop", "running", None);
+                // Apply the saved loop checkpoint only to the step we stopped on.
+                let loop_resume = resume.as_ref().filter(|r| r.step_index == i).map(|r| r.loop_state.clone());
+                let passed = exec_loop(&ctx, l, i, loop_resume).await?;
+                // The loop is done; clear its checkpoint so later steps start clean.
+                with_conn(&app, |c| session::set_resume_state(c, &session_id, None))?;
+                with_conn(&app, |c| {
+                    session::finish_step_run(c, &step_run_id, &pass_fail(passed), None, None, 0.0, 0)
+                })?;
+                emit_step(&ctx, &step_run_id, i, 0, &step.name, "loop", &pass_fail(passed), None);
+                !passed
+            }
+            StepKind::Agent(a) => {
+                let csess = Uuid::new_v4().to_string();
+                let prompt = substitute(&a.prompt, &vars);
+                let run = AgentRun {
+                    claude_session: &csess,
+                    resume: false,
+                    prompt: &prompt,
+                };
+                exec_step(&ctx, step, i, 0, Some(&run)).await?.status == "failed"
+            }
+            StepKind::Parallel(p) => {
+                exec_parallel(&ctx, &step.name, p, i, 0).await?.status == "failed"
+            }
+            _ => exec_step(&ctx, step, i, 0, None).await?.status == "failed",
+        };
+
+        if cancel.load(Ordering::Relaxed) {
+            cancelled = true;
+            break;
+        }
+        if failed {
+            overall_ok = false;
+            break;
+        }
+    }
+
+    // Capture what the session changed in the working dir (tracked + untracked).
+    if git_repo {
+        let mut diff = git::capture(&default_cwd, git_base.as_deref());
+        // Guard against pathologically large diffs hurting storage/UI perf.
+        const MAX_DIFF: usize = 1_000_000;
+        if diff.len() > MAX_DIFF {
+            diff.truncate(MAX_DIFF);
+            diff.push_str("\n\n… diff truncated (too large to display) …\n");
+        }
+        if !diff.trim().is_empty() {
+            let _ = std::fs::create_dir_all(&sessions_dir);
+            let diff_path = sessions_dir.join("session.diff");
+            if std::fs::write(&diff_path, &diff).is_ok() {
+                let meta = serde_json::json!({ "base": git_base }).to_string();
+                let path_str = diff_path.to_string_lossy().into_owned();
+                with_conn(&app, |c| {
+                    session::insert_artifact(c, &session_id, None, "diff", &path_str, Some(&meta))
+                })?;
+            }
+        }
+    }
+
+    // Deregister the cancellation flag (keep-awake guard drops at return).
+    app.state::<Cancels>()
+        .0
+        .lock()
+        .map_err(|e| e.to_string())?
+        .remove(&session_id);
+
+    let final_status = if cancelled {
+        "cancelled"
+    } else if overall_ok {
+        "completed"
+    } else {
+        "failed"
+    };
+    with_conn(&app, |c| session::finish_session(c, &session_id, final_status))?;
+    emit_status(&app, &session_id, final_status);
+
+    Ok(session_id)
+}
+
+/// Resume an interrupted session from the step it stopped at, reusing its config
+/// snapshot, working dir, and run variables. Agent steps start fresh `claude`
+/// sessions but operate on the current (persisted) working-dir state.
+#[tauri::command]
+pub fn resume_session(app: AppHandle, session_id: String) -> Result<(), String> {
+    let (status, snapshot_json, working_dir, current_step, vars_json, resume_json) =
+        with_conn(&app, |c| session::load_for_resume(c, &session_id))?;
+    if status != "interrupted" {
+        return Err(format!(
+            "Only interrupted sessions can be resumed (this one is '{status}')."
+        ));
+    }
+    let def: PipelineDefinition =
+        serde_json::from_str(&snapshot_json).map_err(|e| e.to_string())?;
+    let vars: BTreeMap<String, String> = vars_json
+        .as_deref()
+        .and_then(|j| serde_json::from_str(j).ok())
+        .unwrap_or_default();
+    let resume: Option<RunResume> = resume_json
+        .as_deref()
+        .and_then(|j| serde_json::from_str(j).ok());
+    let cwd = working_dir
+        .filter(|d| !d.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+    let start = current_step.max(0) as usize;
+    with_conn(&app, |c| session::set_status(c, &session_id, "running"))?;
+    emit_status(&app, &session_id, "running");
+    tauri::async_runtime::spawn(async move {
+        let _ = drive(app, session_id, def, cwd, vars, start, resume).await;
+    });
+    Ok(())
+}
+
+fn emit_status(app: &AppHandle, session_id: &str, status: &str) {
+    let _ = app.emit(
+        "run:status",
+        StatusEvent {
+            session_id: session_id.to_string(),
+            status: status.to_string(),
+        },
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn feedback_default_and_template() {
+        let d = feedback_prompt(None, "tests failed: 2");
+        assert!(d.contains("tests failed: 2"));
+        let t = feedback_prompt(Some("Fix this:\n{{gate_output}}"), "boom");
+        assert_eq!(t, "Fix this:\nboom");
+        // Blank template falls back to the default.
+        assert!(feedback_prompt(Some("  "), "x").contains("did not pass"));
+    }
+
+    #[test]
+    fn substitutes_vars() {
+        let mut vars = BTreeMap::new();
+        vars.insert("task".to_string(), "fix issue #42".to_string());
+        assert_eq!(
+            substitute("Please {{task}} now", &vars),
+            "Please fix issue #42 now"
+        );
+        // Unknown placeholders are left untouched.
+        assert_eq!(substitute("{{missing}}", &vars), "{{missing}}");
+    }
+
+    #[test]
+    fn resume_checkpoint_round_trips() {
+        let mut sessions = BTreeMap::new();
+        sessions.insert("p1s0".to_string(), "claude-abc".to_string());
+        let cp = RunResume {
+            step_index: 2,
+            loop_state: LoopResume {
+                iteration: 3,
+                agent_sessions: sessions,
+                used: vec!["p1s0".to_string()],
+                cost_usd: 0.12,
+                tokens: 3400,
+                last_gate_output: "tests failed: assertion".to_string(),
+            },
+        };
+        let json = serde_json::to_string(&cp).unwrap();
+        let back: RunResume = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.step_index, 2);
+        assert_eq!(back.loop_state.iteration, 3);
+        assert_eq!(back.loop_state.agent_sessions.get("p1s0").unwrap(), "claude-abc");
+        assert_eq!(back.loop_state.tokens, 3400);
+        assert!(back.loop_state.last_gate_output.contains("assertion"));
+    }
+
+    #[test]
+    fn budget_termination() {
+        let none = Termination {
+            max_iterations: Some(10),
+            time_budget_secs: None,
+            cost_budget_usd: None,
+            token_budget: None,
+        };
+        assert!(!budget_exceeded(&none, 9999, 9999.0, 9999));
+
+        let time = Termination { time_budget_secs: Some(60), ..none.clone() };
+        assert!(budget_exceeded(&time, 60, 0.0, 0));
+        assert!(!budget_exceeded(&time, 59, 0.0, 0));
+
+        let cost = Termination { cost_budget_usd: Some(5.0), ..none.clone() };
+        assert!(budget_exceeded(&cost, 0, 5.0, 0));
+        assert!(!budget_exceeded(&cost, 0, 4.99, 0));
+
+        let tokens = Termination { token_budget: Some(1000), ..none.clone() };
+        assert!(budget_exceeded(&tokens, 0, 0.0, 1000));
+    }
+}

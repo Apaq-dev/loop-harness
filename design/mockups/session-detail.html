@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Loop Harness — Session detail (redesign)</title>
+<style>
+  .theme{
+    --font:"Inter",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+    --bg:#fbfbfd;--panel:#f3f4f8;--panel-hover:#e9ebf2;--panel-sel:#e8e8fb;--card:#fff;
+    --border:#e7e8ef;--border-strong:#d3d6e0;
+    --text:#191b22;--text-muted:#646b7c;--text-faint:#9aa0ad;
+    --accent:#5b5bd6;--accent-weak:#ececfb;--accent-text:#4a46c4;
+    --radius:10px;--radius-sm:7px;--pill:999px;
+    --shadow-sm:0 1px 2px rgba(20,22,40,.06);
+    --shadow:0 1px 2px rgba(20,22,40,.05),0 4px 12px -4px rgba(20,22,40,.10);
+    --ok:#117a43;--ok-bg:#e3f5ea;--fail:#c23030;--fail-bg:#fdecec;
+    --warn:#8a6212;--warn-bg:#fbf0d2;--amber:#8a5712;--amber-bg:#fbead0;
+    --neutral:#5c6272;--neutral-bg:#edeef3;--info:#4a46c4;--info-bg:#ececfb;
+    --purple:#7a3bbf;--purple-bg:#f2e9fc;--teal:#0e6b6b;--teal-bg:#def2f2;
+    --code-bg:#14161f;--code-text:#d8deea;
+    --diff-add:#3fb950;--diff-del:#f85149;
+  }
+  #dark:checked ~ .frame .theme{
+    --bg:#0d0f14;--panel:#14171f;--panel-hover:#1c2029;--panel-sel:#221f3a;--card:#151822;
+    --border:#242836;--border-strong:#333848;
+    --text:#e7eaf1;--text-muted:#9aa2b3;--text-faint:#646c7d;
+    --accent:#8b8bf0;--accent-weak:#201f3c;--accent-text:#aeadf7;
+    --shadow-sm:0 1px 2px rgba(0,0,0,.5);--shadow:0 2px 10px -2px rgba(0,0,0,.6);
+    --ok:#4fd19e;--ok-bg:#102620;--fail:#ff6f6f;--fail-bg:#2a1618;
+    --warn:#e6b84a;--warn-bg:#2a2410;--amber:#e6a65c;--amber-bg:#2a1f10;
+    --neutral:#9aa2b3;--neutral-bg:#1e222c;--info:#aeadf7;--info-bg:#201f3c;
+    --purple:#c9a3f0;--purple-bg:#241733;--teal:#5fd0d0;--teal-bg:#0f2626;
+    --code-bg:#0a0c12;--code-text:#cdd6e4;--diff-add:#4fd19e;--diff-del:#ff6f6f;
+  }
+
+  *{box-sizing:border-box}
+  body{margin:0;background:#aeb0bd;font-family:"Inter",system-ui,sans-serif;
+    font-feature-settings:"tnum" 1;-webkit-font-smoothing:antialiased;padding:26px;color:#111}
+  .pagehead{max-width:1120px;margin:0 auto 10px;color:#2a2c33}
+  .pagehead h1{font-size:20px;margin:0 0 2px;letter-spacing:-.01em}
+  .pagehead p{margin:0;font-size:13px;color:#4a4d57}
+  .nav{max-width:1120px;margin:4px auto 16px;font-size:13px}
+  .nav a{color:#2a2c80;text-decoration:none;font-weight:600;margin-right:14px}
+
+  #dark{position:absolute;opacity:0;pointer-events:none}
+  .toggle{max-width:1120px;margin:0 auto 14px;display:flex;align-items:center;gap:10px}
+  .toggle label{display:inline-flex;align-items:center;gap:9px;cursor:pointer;font-size:13px;font-weight:600;
+    color:#2a2c33;background:#fff;border:1px solid #c9cbd6;border-radius:999px;padding:6px 13px;user-select:none}
+  .sw{width:34px;height:18px;border-radius:999px;background:#c9cbd6;position:relative;transition:background .15s}
+  .sw::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;
+    transition:transform .15s;box-shadow:0 1px 2px rgba(0,0,0,.3)}
+  #dark:checked ~ .toggle .sw{background:#5b5bd6}
+  #dark:checked ~ .toggle .sw::after{transform:translateX(16px)}
+
+  .frame{max-width:1120px;margin:0 auto}
+  .lh{height:980px;border-radius:14px;overflow:hidden;box-shadow:0 18px 40px -16px rgba(10,12,30,.4);border:1px solid rgba(0,0,0,.12)}
+  .app{display:grid;grid-template-columns:76px 1fr;grid-template-rows:46px 1fr 24px;
+    grid-template-areas:"rail top" "rail body" "rail status";height:100%;background:var(--bg);color:var(--text);
+    font-family:var(--font);font-size:14px;line-height:1.5}
+  svg{display:block}
+  .spacer{flex:1}
+
+  .rail{grid-area:rail;display:flex;flex-direction:column;gap:2px;padding:10px 8px;border-right:1px solid var(--border);background:var(--panel)}
+  .rail-brand{display:flex;align-items:center;justify-content:center;margin:2px auto 12px;width:30px;height:30px;
+    border-radius:9px;background:var(--accent-weak);color:var(--accent-text);font-family:var(--mono);font-weight:700;font-size:13px}
+  .rail-btn{position:relative;display:flex;flex-direction:column;align-items:center;gap:3px;background:transparent;
+    border:1px solid transparent;padding:8px 4px;border-radius:var(--radius-sm);color:var(--text-muted);cursor:pointer}
+  .rail-btn:hover{background:var(--panel-hover);color:var(--text)}
+  .rail-btn.on{background:var(--accent-weak);color:var(--accent-text)}
+  .rail-btn.on::before{content:"";position:absolute;left:-8px;top:8px;bottom:8px;width:2px;border-radius:2px;background:var(--accent)}
+  .rail-label{font-size:10px;font-weight:600}
+  .rail-divider{height:1px;background:var(--border);margin:8px 6px}
+  .rail-spacer{flex:1}
+  .rail-badge{position:absolute;top:3px;right:10px;min-width:16px;height:16px;padding:0 4px;border-radius:8px;
+    font-size:10px;font-weight:700;line-height:16px;text-align:center;color:#fff;background:var(--amber)}
+
+  .topbar{grid-area:top;display:flex;align-items:center;gap:12px;padding:0 18px;border-bottom:1px solid var(--border);background:var(--bg)}
+  .topbar-title{font-size:15px;font-weight:650;letter-spacing:-.01em}
+  .btn{display:inline-flex;align-items:center;gap:5px;cursor:pointer;border-radius:var(--radius-sm);
+    border:1px solid var(--border-strong);padding:6px 12px;font:inherit;font-size:13px;font-weight:600;
+    color:var(--text);background:var(--card);box-shadow:var(--shadow-sm)}
+  .btn.primary{background:var(--accent);color:#fff;border-color:transparent}
+  .btn.ghost{background:transparent;border-color:var(--border);color:var(--text-muted);box-shadow:none}
+  .btn.danger{color:var(--fail);border-color:var(--border);background:transparent;box-shadow:none}
+  .btn.sm{padding:4px 9px;font-size:12px}
+  .iconbtn{display:inline-flex;align-items:center;gap:5px;cursor:pointer;background:transparent;border:1px solid transparent;
+    padding:5px 9px;border-radius:var(--radius-sm);color:var(--text-muted);font:inherit;font-size:13px;font-weight:600}
+  .iconbtn:hover{background:var(--panel-hover);color:var(--text)}
+  .repochip{display:inline-flex;align-items:center;gap:5px;font-family:var(--mono);font-size:12px;padding:3px 9px;
+    border-radius:var(--pill);background:var(--panel-hover);color:var(--text-muted);border:1px solid var(--border)}
+  .claudestat{display:inline-flex;align-items:center;gap:6px;font-size:12px;padding:3px 10px;border-radius:var(--pill);
+    font-weight:600;background:var(--ok-bg);color:var(--ok)}
+  .claudestat::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+  .statusbar{grid-area:status;display:flex;align-items:center;padding:0 14px;font-size:12px;color:var(--text-muted);
+    border-top:1px solid var(--border);background:var(--panel);font-family:var(--mono)}
+
+  /* ---------- session-detail body ---------- */
+  .main{grid-area:body;overflow-y:auto;padding:16px 22px 28px}
+  .det-head{display:flex;align-items:center;gap:10px;margin-bottom:4px}
+  .det-head h1{font-size:19px;font-weight:700;margin:0;letter-spacing:-.01em}
+  .metaline{font-size:12px;color:var(--text-faint);font-family:var(--mono);margin:0 0 14px}
+
+  .chip{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;font-weight:600;padding:2px 9px;
+    border-radius:var(--pill);background:var(--neutral-bg);color:var(--neutral);white-space:nowrap}
+  .chip::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}
+  .chip.chip-running{background:var(--warn-bg);color:var(--warn)}
+  .chip.chip-waiting{background:var(--amber-bg);color:var(--amber)}
+  .chip.chip-interrupted{background:var(--fail-bg);color:var(--fail)}
+  .chip.chip-completed,.chip.chip-passed{background:var(--ok-bg);color:var(--ok)}
+  .chip.chip-failed{background:var(--fail-bg);color:var(--fail)}
+  .chip.chip-cancelled,.chip.chip-skipped{background:var(--neutral-bg);color:var(--neutral)}
+
+  /* worktree bar */
+  .wtbar{display:flex;align-items:center;gap:10px;padding:8px 12px;border:1px solid var(--border);
+    border-radius:var(--radius);background:var(--panel);margin-bottom:16px;flex-wrap:wrap}
+  .wt-branch{background:var(--ok-bg);color:var(--ok)}
+  .wt-branch::before{display:none}
+  .wtpath{font-family:var(--mono);font-size:12px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+  /* continue banner */
+  .continuebanner{display:flex;align-items:center;gap:12px;padding:12px 14px;border:1px solid var(--border);
+    border-left:3px solid var(--amber);border-radius:var(--radius);background:var(--amber-bg);margin-bottom:16px}
+  .cb-ico{color:var(--amber);flex:none}
+  .cb-txt{flex:1;min-width:0}
+  .cb-title{font-weight:650;color:var(--amber);font-size:13.5px}
+  .cb-sub{font-size:12.5px;color:var(--text-muted)}
+
+  h3{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--text-muted);
+    margin:22px 0 10px;display:flex;align-items:center;gap:8px}
+  h3 .light{font-weight:400;letter-spacing:0;text-transform:none;color:var(--text-faint);font-size:11.5px}
+
+  /* loop graph */
+  .graph{border:1px solid var(--border);border-radius:var(--radius);background:
+    radial-gradient(circle at 12px 12px,color-mix(in srgb,var(--border) 70%,transparent) 1px,transparent 1.2px);
+    background-size:22px 22px;background-color:var(--panel);padding:18px 16px;overflow-x:auto}
+  .grow-row{display:flex;align-items:center;gap:0;min-width:max-content}
+  .gnode{display:flex;flex-direction:column;align-items:center;gap:6px;cursor:pointer}
+  .gdot{width:40px;height:40px;border-radius:12px;display:flex;align-items:center;justify-content:center;
+    background:var(--card);border:1.5px solid var(--border-strong);color:var(--text-muted);box-shadow:var(--shadow-sm)}
+  .gnode.sel .gdot{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-weak)}
+  .gnode.ok .gdot{border-color:var(--ok);color:var(--ok);background:var(--ok-bg)}
+  .gnode.run .gdot{border-color:var(--warn);color:var(--warn);background:var(--warn-bg)}
+  .gnode.wait .gdot{border-color:var(--amber);color:var(--amber);background:var(--amber-bg)}
+  .glabel{font-size:11px;font-weight:600;color:var(--text-muted);max-width:92px;text-align:center;line-height:1.25}
+  .gedge{width:34px;height:2px;background:var(--border-strong);margin-bottom:22px;flex:none}
+  .gloop{display:flex;flex-direction:column;gap:10px;padding:12px 14px;border:1.5px dashed var(--info);border-radius:var(--radius);
+    background:color-mix(in srgb,var(--info-bg) 55%,transparent)}
+  .gloop-cap{font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--info);
+    display:flex;align-items:center;gap:6px}
+
+  /* step details panel */
+  .stepdetails{border:1px solid var(--border);border-radius:var(--radius);background:var(--card);
+    padding:12px 13px;box-shadow:var(--shadow-sm);margin-top:4px}
+  .sd-head{display:flex;align-items:center;gap:9px;margin-bottom:10px}
+  .sd-head strong{font-size:14px}
+  .badge{font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;padding:3px 8px;
+    border-radius:var(--radius-sm);background:var(--neutral-bg);color:var(--neutral)}
+  .badge.step-agent{background:var(--purple-bg);color:var(--purple)}
+  .badge.step-loop{background:var(--info-bg);color:var(--info)}
+  .badge.step-command{background:var(--ok-bg);color:var(--ok)}
+  .badge.step-gate{background:var(--amber-bg);color:var(--amber)}
+
+  /* step-run rows */
+  .steprun{border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg);margin-top:8px;overflow:hidden}
+  .sr-head{display:flex;align-items:center;gap:9px;padding:9px 11px;cursor:pointer}
+  .sr-head:hover{background:var(--panel-hover)}
+  .sr-name{font-weight:600;font-size:13.5px}
+  .sr-iter{font-size:11px;color:var(--text-faint);font-family:var(--mono)}
+  .sr-dur{font-size:12px;color:var(--text-faint);font-family:var(--mono)}
+  .sr-caret{color:var(--text-faint)}
+
+  .runlog{margin:0;background:var(--code-bg);color:var(--code-text);font-family:var(--mono);font-size:11.5px;
+    line-height:1.55;padding:11px 13px;overflow-x:auto;white-space:pre;border-top:1px solid var(--border)}
+  .runlog .dim{color:#6b7589}
+  .runlog .g{color:#4fd19e}
+  .runlog .a{color:#8b8bf0}
+
+  /* diff viewer */
+  .snapshot-wrap{margin-top:6px}
+  .diffsummary{display:flex;align-items:baseline;gap:10px;padding:8px 2px;font-size:12.5px;color:var(--text-muted)}
+  .diffsummary .add{color:var(--diff-add);font-weight:600;font-family:var(--mono)}
+  .diffsummary .del{color:var(--diff-del);font-weight:600;font-family:var(--mono)}
+  .difffile{border:1px solid var(--border);border-radius:var(--radius-sm);margin-bottom:6px;overflow:hidden;background:var(--card)}
+  .df-head{display:flex;align-items:center;gap:8px;padding:7px 10px;cursor:pointer;font-size:12.5px}
+  .df-head:hover{background:var(--panel-hover)}
+  .df-caret{color:var(--text-faint);font-size:11px}
+  .df-path{flex:1;font-family:var(--mono);font-size:11.5px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .df-add{color:var(--diff-add);font-family:var(--mono);font-size:11.5px;font-weight:600}
+  .df-del{color:var(--diff-del);font-family:var(--mono);font-size:11.5px;font-weight:600}
+  .df-open{color:var(--text-faint);font-family:var(--mono);cursor:pointer}
+  .diff{margin:0;background:var(--code-bg);font-family:var(--mono);font-size:11.5px;line-height:1.5;
+    padding:8px 0;overflow-x:auto;border-top:1px solid var(--border)}
+  .dl{display:block;padding:0 12px;white-space:pre;color:var(--code-text)}
+  .dl.meta{color:#6b7589}
+  .dl.hunk{color:#8b8bf0;background:color-mix(in srgb,#8b8bf0 10%,transparent)}
+  .dl.add{color:var(--diff-add);background:color-mix(in srgb,var(--diff-add) 12%,transparent)}
+  .dl.del{color:var(--diff-del);background:color-mix(in srgb,var(--diff-del) 12%,transparent)}
+</style>
+</head>
+<body>
+  <div class="pagehead">
+    <h1>Loop Harness — Session detail</h1>
+    <p>Drill-down: header actions, worktree bar, loop graph, step-run rows (expanded log), collapsible per-file diff, and the "Blocked — needs you" continue banner. Toggle for dark.</p>
+  </div>
+  <div class="nav"><a href="index.html">↩ Index</a><a href="sessions.html">Sessions →</a><a href="loops.html">Loops →</a></div>
+
+  <input type="checkbox" id="dark" />
+  <div class="toggle"><label for="dark"><span class="sw"></span> Dark theme</label></div>
+
+  <div class="frame">
+    <div class="lh">
+      <div class="theme"><div class="app">
+        <nav class="rail">
+          <div class="rail-brand">LH</div>
+          <button class="rail-btn on"><span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3 8 4-16 3 8h4"/></svg></span><span class="rail-label">Sessions</span><span class="rail-badge">2</span></button>
+          <button class="rail-btn"><span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/><path d="M3 21v-5h5"/></svg></span><span class="rail-label">Loops</span></button>
+          <div class="rail-divider"></div>
+          <button class="rail-btn"><span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></span><span class="rail-label">Experts</span></button>
+          <button class="rail-btn"><span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5a1 1 0 0 1 1-1h5a3 3 0 0 1 3 3v13a2 2 0 0 0-2-2H2z"/><path d="M22 5a1 1 0 0 0-1-1h-5a3 3 0 0 0-3 3v13a2 2 0 0 1 2-2h7z"/></svg></span><span class="rail-label">Knowledge</span></button>
+          <button class="rail-btn"><span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5c1.2 1.1 5.8 1.1 7 0"/><circle cx="9" cy="10" r="1" fill="currentColor" stroke="none"/><circle cx="15" cy="10" r="1" fill="currentColor" stroke="none"/></svg></span><span class="rail-label">Companion</span></button>
+          <span class="rail-spacer"></span>
+          <button class="rail-btn"><span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1l2.1-2.1M17 7l2.1-2.1"/></svg></span><span class="rail-label">Settings</span></button>
+          <button class="rail-btn"><span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg></span></button>
+        </nav>
+
+        <header class="topbar">
+          <strong class="topbar-title">Sessions</strong>
+          <span class="spacer"></span>
+          <button class="btn primary"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg> New</button>
+          <button class="repochip"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg> loop-harness</button>
+          <span class="claudestat">claude ✓</span>
+        </header>
+
+        <div class="main">
+          <div class="det-head">
+            <button class="iconbtn"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M12 19l-7-7 7-7"/></svg></button>
+            <h1>Add retry/backoff to the sync worker</h1>
+            <span class="chip chip-waiting">blocked</span>
+            <span class="spacer"></span>
+            <button class="btn primary sm"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3l14 9-14 9z"/></svg> Continue</button>
+            <button class="btn sm"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M21 3v5h-5"/></svg> Resume</button>
+            <button class="btn danger sm"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg> Stop</button>
+          </div>
+          <p class="metaline">started Dec 25, 2026 2:14 PM · running · $0.284 · 61,420 tokens</p>
+
+          <!-- Blocked continue banner -->
+          <div class="continuebanner">
+            <span class="cb-ico"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.3 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.3a2 2 0 0 0-3.4 0z"/></svg></span>
+            <div class="cb-txt">
+              <div class="cb-title">Blocked — needs you</div>
+              <div class="cb-sub">Checkpoint at <strong>Review — architecture</strong>: the agent wants confirmation on the backoff cap before writing the test. Add a note and continue, or resume as-is.</div>
+            </div>
+            <button class="btn primary sm">Continue →</button>
+          </div>
+
+          <!-- worktree bar -->
+          <div class="wtbar">
+            <span class="chip wt-branch"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="8" r="2.5"/><path d="M6 8.5v7M18 10.5a6 6 0 0 1-6 6H8"/></svg> lh/sync-retry-backoff</span>
+            <span class="wtpath">~/.loop-harness/worktrees/add-retry-backoff-7f3a</span>
+            <span class="spacer"></span>
+            <button class="btn ghost sm"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg> Reveal</button>
+            <button class="btn ghost sm">Open in editor</button>
+          </div>
+
+          <!-- loop graph -->
+          <h3>Loop graph <span class="light">· drag to arrange · click a step</span></h3>
+          <div class="graph">
+            <div class="grow-row">
+              <div class="gnode ok"><span class="gdot"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span><span class="glabel">Plan</span></div>
+              <span class="gedge"></span>
+              <div class="gloop">
+                <span class="gloop-cap"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/><path d="M3 21v-5h5"/></svg> loop · iter 2 / 5</span>
+                <div class="grow-row">
+                  <div class="gnode ok"><span class="gdot"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span><span class="glabel">Implement</span></div>
+                  <span class="gedge"></span>
+                  <div class="gnode wait sel"><span class="gdot"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6v6l4 2"/><circle cx="12" cy="12" r="9"/></svg></span><span class="glabel">Review — architecture</span></div>
+                  <span class="gedge"></span>
+                  <div class="gnode"><span class="gdot"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2 20 8 8 20H2v-6z"/></svg></span><span class="glabel">Fix</span></div>
+                </div>
+              </div>
+              <span class="gedge"></span>
+              <div class="gnode"><span class="gdot"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2M8 21h8M12 17v4M4 7h16v8a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3z"/></svg></span><span class="glabel">Build</span></div>
+            </div>
+          </div>
+
+          <!-- step details -->
+          <h3>Selected step</h3>
+          <div class="stepdetails">
+            <div class="sd-head">
+              <span class="badge step-agent">agent</span>
+              <strong>Review — architecture</strong>
+              <span class="spacer"></span>
+              <span class="chip chip-waiting">blocked</span>
+              <button class="iconbtn"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+            </div>
+
+            <!-- step-run rows -->
+            <div class="steprun">
+              <div class="sr-head">
+                <span class="badge step-agent">agent</span>
+                <span class="sr-name grow">Review — architecture</span>
+                <span class="sr-iter">iter 1</span>
+                <span class="sr-dur">34.2s</span>
+                <span class="chip chip-passed">passed</span>
+                <span class="sr-caret"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg></span>
+              </div>
+            </div>
+
+            <div class="steprun">
+              <div class="sr-head">
+                <span class="badge step-agent">agent</span>
+                <span class="sr-name grow">Review — architecture</span>
+                <span class="sr-iter">iter 2</span>
+                <span class="sr-dur">18.7s</span>
+                <span class="chip chip-waiting">blocked</span>
+                <span class="sr-caret"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span>
+              </div>
+              <pre class="runlog"><span class="dim">… showing last 14 of 212 lines …</span>
+<span class="a">[agent]</span> Re-read src/sync/worker.ts and the new retry wrapper.
+<span class="a">[agent]</span> The exponential schedule looks right: 250ms · 500ms · 1s · 2s · 4s.
+<span class="a">[agent]</span> One concern: there is no absolute cap. On a long outage the 5th
+        delay is 4s but a future bump to maxAttempts would grow unbounded.
+<span class="a">[agent]</span> Recommend clamping each delay with Math.min(base * 2**n, CAP).
+<span class="a">[agent]</span> I need a decision on CAP before writing the give-up test —
+        <span class="g">BLOCKED: awaiting checkpoint confirmation.</span>
+<span class="dim">[gate]</span> wait · checkpoint → "confirm the backoff cap (default 30s)?"
+<span class="dim">[gate]</span> status: <span class="g">waiting for user</span> (12m)</pre>
+            </div>
+
+            <!-- collapsible diff -->
+            <h3 style="margin:16px 0 4px">Changes &amp; artifacts</h3>
+            <div class="snapshot-wrap">
+              <div class="diffsummary">
+                <span>3 files changed</span>
+                <span class="add">+128</span>
+                <span class="del">−14</span>
+                <span class="spacer"></span>
+                <button class="btn ghost sm">Open worktree in editor</button>
+              </div>
+
+              <div class="difffile">
+                <div class="df-head">
+                  <span class="df-caret"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span>
+                  <span class="df-path">src/sync/retry.ts</span>
+                  <span class="df-add">+96</span><span class="df-del">−2</span>
+                  <span class="df-open">↗</span>
+                </div>
+                <pre class="diff"><span class="dl meta">diff --git a/src/sync/retry.ts b/src/sync/retry.ts</span><span class="dl meta">index 0000000..a1b2c3d 100644</span><span class="dl hunk">@@ -0,0 +1,38 @@ export async function withRetry&lt;T&gt;(</span><span class="dl add">+const BASE_MS = 250;</span><span class="dl add">+const CAP_MS = 30_000;</span><span class="dl add">+</span><span class="dl add">+export async function withRetry&lt;T&gt;(fn: () =&gt; Promise&lt;T&gt;, max = 5): Promise&lt;T&gt; {</span><span class="dl add">+  let lastErr: unknown;</span><span class="dl add">+  for (let n = 0; n &lt; max; n++) {</span><span class="dl add">+    try { return await fn(); }</span><span class="dl add">+    catch (e) {</span><span class="dl add">+      lastErr = e;</span><span class="dl add">+      const delay = Math.min(BASE_MS * 2 ** n, CAP_MS);</span><span class="dl add">+      await sleep(delay);</span><span class="dl add">+    }</span><span class="dl del">-  // TODO: wire up backoff</span><span class="dl add">+  }</span><span class="dl add">+  throw lastErr;</span><span class="dl add">+}</span></pre>
+              </div>
+
+              <div class="difffile">
+                <div class="df-head">
+                  <span class="df-caret"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg></span>
+                  <span class="df-path">src/sync/worker.ts</span>
+                  <span class="df-add">+22</span><span class="df-del">−12</span>
+                  <span class="df-open">↗</span>
+                </div>
+              </div>
+
+              <div class="difffile">
+                <div class="df-head">
+                  <span class="df-caret"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg></span>
+                  <span class="df-path">src/sync/retry.test.ts</span>
+                  <span class="df-add">+10</span><span class="df-del">−0</span>
+                  <span class="df-open">↗</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <footer class="statusbar">DB v7 · 4 loops · 18 sessions</footer>
+      </div></div>
+    </div>
+  </div>
+</body>
+</html>

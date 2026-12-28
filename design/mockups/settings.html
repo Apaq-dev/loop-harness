@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Loop Harness — Settings (redesign)</title>
+<style>
+  .theme{
+    --font:"Inter",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+    --bg:#fbfbfd;--panel:#f3f4f8;--panel-hover:#e9ebf2;--panel-sel:#e8e8fb;--card:#fff;
+    --border:#e7e8ef;--border-strong:#d3d6e0;
+    --text:#191b22;--text-muted:#646b7c;--text-faint:#9aa0ad;
+    --accent:#5b5bd6;--accent-weak:#ececfb;--accent-text:#4a46c4;
+    --radius:10px;--radius-sm:7px;--pill:999px;
+    --shadow-sm:0 1px 2px rgba(20,22,40,.06);
+    --shadow:0 1px 2px rgba(20,22,40,.05),0 4px 12px -4px rgba(20,22,40,.10);
+    --ok:#117a43;--ok-bg:#e3f5ea;--fail:#c23030;--fail-bg:#fdecec;
+    --warn:#8a6212;--warn-bg:#fbf0d2;--amber:#8a5712;--amber-bg:#fbead0;
+    --neutral:#5c6272;--neutral-bg:#edeef3;--info:#4a46c4;--info-bg:#ececfb;
+    --purple:#7a3bbf;--purple-bg:#f2e9fc;--teal:#0e6b6b;--teal-bg:#def2f2;
+    --code-bg:#14161f;--code-text:#d8deea;
+  }
+  #dark:checked ~ .frame .theme{
+    --bg:#0d0f14;--panel:#14171f;--panel-hover:#1c2029;--panel-sel:#221f3a;--card:#151822;
+    --border:#242836;--border-strong:#333848;
+    --text:#e7eaf1;--text-muted:#9aa2b3;--text-faint:#646c7d;
+    --accent:#8b8bf0;--accent-weak:#201f3c;--accent-text:#aeadf7;
+    --shadow-sm:0 1px 2px rgba(0,0,0,.5);--shadow:0 2px 10px -2px rgba(0,0,0,.6);
+    --ok:#4fd19e;--ok-bg:#102620;--fail:#ff6f6f;--fail-bg:#2a1618;
+    --warn:#e6b84a;--warn-bg:#2a2410;--amber:#e6a65c;--amber-bg:#2a1f10;
+    --neutral:#9aa2b3;--neutral-bg:#1e222c;--info:#aeadf7;--info-bg:#201f3c;
+    --purple:#c9a3f0;--purple-bg:#241733;--teal:#5fd0d0;--teal-bg:#0f2626;
+    --code-bg:#0a0c12;--code-text:#cdd6e4;
+  }
+
+  *{box-sizing:border-box}
+  body{margin:0;background:#aeb0bd;font-family:"Inter",system-ui,sans-serif;
+    font-feature-settings:"tnum" 1;-webkit-font-smoothing:antialiased;padding:26px;color:#111}
+  .pagehead{max-width:1120px;margin:0 auto 10px;color:#2a2c33}
+  .pagehead h1{font-size:20px;margin:0 0 2px;letter-spacing:-.01em}
+  .pagehead p{margin:0;font-size:13px;color:#4a4d57}
+  .nav{max-width:1120px;margin:4px auto 16px;font-size:13px}
+  .nav a{color:#2a2c80;text-decoration:none;font-weight:600;margin-right:14px}
+
+  #dark{position:absolute;opacity:0;pointer-events:none}
+  .toggle{max-width:1120px;margin:0 auto 14px;display:flex;align-items:center;gap:10px}
+  .toggle label{display:inline-flex;align-items:center;gap:9px;cursor:pointer;font-size:13px;font-weight:600;
+    color:#2a2c33;background:#fff;border:1px solid #c9cbd6;border-radius:999px;padding:6px 13px;user-select:none}
+  .sw{width:34px;height:18px;border-radius:999px;background:#c9cbd6;position:relative;transition:background .15s}
+  .sw::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;
+    transition:transform .15s;box-shadow:0 1px 2px rgba(0,0,0,.3)}
+  #dark:checked ~ .toggle .sw{background:#5b5bd6}
+  #dark:checked ~ .toggle .sw::after{transform:translateX(16px)}
+
+  .frame{max-width:1120px;margin:0 auto}
+  .lh{height:920px;border-radius:14px;overflow:hidden;box-shadow:0 18px 40px -16px rgba(10,12,30,.4);border:1px solid rgba(0,0,0,.12)}
+  .app{display:grid;grid-template-columns:76px 1fr;grid-template-rows:46px 1fr 24px;
+    grid-template-areas:"rail top" "rail body" "rail status";height:100%;background:var(--bg);color:var(--text);
+    font-family:var(--font);font-size:14px;line-height:1.5}
+  svg{display:block}
+  .spacer{flex:1}
+
+  .rail{grid-area:rail;display:flex;flex-direction:column;gap:2px;padding:10px 8px;border-right:1px solid var(--border);background:var(--panel)}
+  .rail-brand{display:flex;align-items:center;justify-content:center;margin:2px auto 12px;width:30px;height:30px;
+    border-radius:9px;background:var(--accent-weak);color:var(--accent-text);font-family:var(--mono);font-weight:700;font-size:13px}
+  .rail-btn{position:relative;display:flex;flex-direction:column;align-items:center;gap:3px;background:transparent;
+    border:1px solid transparent;padding:8px 4px;border-radius:var(--radius-sm);color:var(--text-muted);cursor:pointer}
+  .rail-btn:hover{background:var(--panel-hover);color:var(--text)}
+  .rail-btn.on{background:var(--accent-weak);color:var(--accent-text)}
+  .rail-btn.on::before{content:"";position:absolute;left:-8px;top:8px;bottom:8px;width:2px;border-radius:2px;background:var(--accent)}
+  .rail-label{font-size:10px;font-weight:600}
+  .rail-divider{height:1px;background:var(--border);margin:8px 6px}
+  .rail-spacer{flex:1}
+  .rail-badge{position:absolute;top:3px;right:10px;min-width:16px;height:16px;padding:0 4px;border-radius:8px;
+    font-size:10px;font-weight:700;line-height:16px;text-align:center;color:#fff;background:var(--amber)}
+
+  .topbar{grid-area:top;display:flex;align-items:center;gap:12px;padding:0 18px;border-bottom:1px solid var(--border);background:var(--bg)}
+  .topbar-title{font-size:15px;font-weight:650;letter-spacing:-.01em}
+  .btn{display:inline-flex;align-items:center;gap:5px;cursor:pointer;border-radius:var(--radius-sm);
+    border:1px solid var(--border-strong);padding:6px 12px;font:inherit;font-size:13px;font-weight:600;
+    color:var(--text);background:var(--card);box-shadow:var(--shadow-sm)}
+  .btn.primary{background:var(--accent);color:#fff;border-color:transparent}
+  .btn.ghost{background:transparent;border-color:var(--border);color:var(--text-muted);box-shadow:none}
+  .btn.sm{padding:4px 9px;font-size:12px}
+  .repochip{display:inline-flex;align-items:center;gap:5px;font-family:var(--mono);font-size:12px;padding:3px 9px;
+    border-radius:var(--pill);background:var(--panel-hover);color:var(--text-muted);border:1px solid var(--border)}
+  .claudestat{display:inline-flex;align-items:center;gap:6px;font-size:12px;padding:3px 10px;border-radius:var(--pill);
+    font-weight:600;background:var(--ok-bg);color:var(--ok)}
+  .claudestat::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+  .statusbar{grid-area:status;display:flex;align-items:center;padding:0 14px;font-size:12px;color:var(--text-muted);
+    border-top:1px solid var(--border);background:var(--panel);font-family:var(--mono)}
+
+  /* settings body */
+  .main{grid-area:body;overflow-y:auto;padding:20px 22px 28px}
+  .wrap{max-width:680px}
+  .wrap > h1{font-size:19px;font-weight:700;margin:0 0 6px;letter-spacing:-.01em}
+  input,select{font:inherit;font-size:13px;color:var(--text);background:var(--card);
+    border:1px solid var(--border-strong);border-radius:var(--radius-sm);padding:7px 10px;outline:none}
+  input.mono{font-family:var(--mono);font-size:12px}
+  input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-weak)}
+
+  .section{border:1px solid var(--border);border-radius:var(--radius);background:var(--card);
+    padding:14px 16px;margin-bottom:14px;box-shadow:var(--shadow-sm)}
+  .section h3{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--text-muted);
+    margin:0 0 6px;display:flex;align-items:center;gap:8px}
+  .section .desc{font-size:12.5px;color:var(--text-muted);margin:0 0 12px;line-height:1.5}
+  .section .desc code{font-family:var(--mono);font-size:11.5px;background:var(--panel-hover);padding:1px 5px;border-radius:5px}
+  .row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .grow{flex:1;min-width:0}
+  .inline{display:inline-flex;align-items:center;gap:8px;font-size:13px;cursor:pointer}
+  .inline input[type=checkbox]{width:16px;height:16px;accent-color:var(--accent);padding:0}
+
+  pre.snapshot{margin:0;background:var(--code-bg);color:var(--code-text);font-family:var(--mono);font-size:12px;
+    line-height:1.5;padding:11px 13px;border-radius:var(--radius-sm);overflow-x:auto;white-space:pre;border:1px solid var(--border);user-select:all}
+  .ok{color:var(--ok);font-size:12px;font-weight:600}
+  .pill-ok{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;font-weight:600;padding:2px 9px;
+    border-radius:var(--pill);background:var(--ok-bg);color:var(--ok)}
+  .pill-ok::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+  .hint{font-size:11.5px;color:var(--text-faint);margin:8px 0 0}
+</style>
+</head>
+<body>
+  <div class="pagehead">
+    <h1>Loop Harness — Settings</h1>
+    <p>Local repo, recipes folder, editor command, crash recovery, MCP control from Claude Code, GitLab, and agent status. Toggle for dark.</p>
+  </div>
+  <div class="nav"><a href="index.html">↩ Index</a><a href="knowledge.html">Knowledge →</a><a href="shell.html">Shell →</a></div>
+
+  <input type="checkbox" id="dark" />
+  <div class="toggle"><label for="dark"><span class="sw"></span> Dark theme</label></div>
+
+  <div class="frame">
+    <div class="lh">
+      <div class="theme"><div class="app">
+        <nav class="rail">
+          <div class="rail-brand">LH</div>
+          <button class="rail-btn"><span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3 8 4-16 3 8h4"/></svg></span><span class="rail-label">Sessions</span><span class="rail-badge">2</span></button>
+          <button class="rail-btn"><span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/><path d="M3 21v-5h5"/></svg></span><span class="rail-label">Loops</span></button>
+          <div class="rail-divider"></div>
+          <button class="rail-btn"><span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></span><span class="rail-label">Experts</span></button>
+          <button class="rail-btn"><span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5a1 1 0 0 1 1-1h5a3 3 0 0 1 3 3v13a2 2 0 0 0-2-2H2z"/><path d="M22 5a1 1 0 0 0-1-1h-5a3 3 0 0 0-3 3v13a2 2 0 0 1 2-2h7z"/></svg></span><span class="rail-label">Knowledge</span></button>
+          <button class="rail-btn"><span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5c1.2 1.1 5.8 1.1 7 0"/><circle cx="9" cy="10" r="1" fill="currentColor" stroke="none"/><circle cx="15" cy="10" r="1" fill="currentColor" stroke="none"/></svg></span><span class="rail-label">Companion</span></button>
+          <span class="rail-spacer"></span>
+          <button class="rail-btn on"><span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1l2.1-2.1M17 7l2.1-2.1"/></svg></span><span class="rail-label">Settings</span></button>
+          <button class="rail-btn"><span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg></span></button>
+        </nav>
+
+        <header class="topbar">
+          <strong class="topbar-title">Settings</strong>
+          <span class="spacer"></span>
+          <button class="repochip"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg> loop-harness</button>
+          <span class="claudestat">claude ✓</span>
+        </header>
+
+        <div class="main">
+          <div class="wrap">
+            <h1>Settings</h1>
+
+            <div class="section">
+              <h3>Local repository</h3>
+              <p class="desc">Set your project's local git checkout once. Every session runs in an isolated <strong>worktree</strong> created from it — so you never pick a folder per session.</p>
+              <div class="row">
+                <button class="btn ghost sm"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg> Choose…</button>
+                <input class="mono grow" value="/path/to/your/repo" />
+              </div>
+            </div>
+
+            <div class="section">
+              <h3>Recipes folder</h3>
+              <p class="desc">Where loop recipe YAML files live (for a third-party agent to edit).</p>
+              <input class="mono" style="width:100%" value="/path/to/your/repo/recipes" />
+            </div>
+
+            <div class="section">
+              <h3>Editor command</h3>
+              <p class="desc">Used by "Open in editor" on a session's worktree (e.g. <code>code</code>, <code>cursor</code>, <code>subl</code>).</p>
+              <input class="mono" style="width:200px" value="code" />
+            </div>
+
+            <div class="section">
+              <h3>Crash recovery</h3>
+              <p class="desc">When the app restarts, pick up any runs that were mid-flight and resume them from where they stopped (fine-grained — continues the loop &amp; agent thread).</p>
+              <label class="inline"><input type="checkbox" checked /> Auto-resume interrupted sessions on launch</label>
+            </div>
+
+            <div class="row" style="margin:0 0 16px">
+              <button class="btn primary sm"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/></svg> Save settings</button>
+              <span class="ok">Saved.</span>
+            </div>
+
+            <div class="section">
+              <h3>Control from Claude Code (MCP)</h3>
+              <p class="desc">Expose a localhost MCP server so Claude Code can drive this app — create/improve loops, start sessions, and check progress. Add it to Claude Code with:</p>
+              <pre class="snapshot">claude mcp add --transport http loop-harness http://127.0.0.1:4319/mcp</pre>
+              <div class="row" style="margin-top:12px">
+                <label class="inline"><input type="checkbox" checked /> Enable MCP server</label>
+                <label class="inline">port <input type="number" style="width:84px" value="4319" /></label>
+              </div>
+              <p class="hint">Bound to 127.0.0.1 only. Changes to enable/port apply on app restart.</p>
+            </div>
+
+            <div class="section">
+              <h3>GitLab</h3>
+              <p class="desc">Connect a project access token to use the <code>gitlab_mr</code> gate (watch an MR's pipeline + threads). Stored in your OS keychain, never in the app DB. — currently connected.</p>
+              <div class="row">
+                <input class="mono" style="width:240px" value="https://gitlab.com" />
+                <input class="grow" type="password" value="••••••••••" placeholder="glpat-…" />
+              </div>
+              <div class="row" style="margin-top:10px">
+                <button class="btn sm">Save token</button>
+                <button class="btn ghost sm">Test</button>
+                <button class="btn ghost sm">Clear</button>
+                <span class="ok">Connected as you</span>
+              </div>
+            </div>
+
+            <div class="section">
+              <h3>Agent <span class="spacer"></span><span class="pill-ok">installed</span></h3>
+              <p class="desc">claude 2.0.14 — runs on your subscription (no API key).</p>
+              <p class="desc" style="margin-bottom:0">Issue reading and GitLab actions use whatever MCP servers your <code>claude</code> is configured with (the app spawns your CLI, inheriting its config).</p>
+            </div>
+          </div>
+        </div>
+        <footer class="statusbar">DB v7 · 4 loops · 18 sessions</footer>
+      </div></div>
+    </div>
+  </div>
+</body>
+</html>
