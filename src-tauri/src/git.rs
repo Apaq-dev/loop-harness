@@ -102,6 +102,44 @@ pub fn create_worktree(repo: &Path, path: &Path, branch: &str, start: &str) -> R
     }
 }
 
+/// Remove a session worktree and delete its branch. Finds the main worktree via
+/// `worktree list`, removes the worktree there (`--force`, so uncommitted changes
+/// don't block cleanup), then deletes the branch. Best-effort per step. (#2/#3)
+pub fn remove_worktree(worktree: &Path) -> Result<(), String> {
+    if !is_repo(worktree) {
+        return Err("not a git worktree".into());
+    }
+    let branch = current_branch(worktree);
+    // First "worktree <path>" line of `worktree list` is the main working tree.
+    let main = git(worktree, &["worktree", "list", "--porcelain"])
+        .filter(|o| o.status.success())
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .find_map(|l| l.strip_prefix("worktree ").map(|p| p.to_string()))
+        })
+        .ok_or("could not locate the main worktree")?;
+    let main = std::path::PathBuf::from(main);
+    let out = {
+        let mut c = Command::new("git");
+        c.arg("-C").arg(&main).args(["worktree", "remove", "--force"]).arg(worktree);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(0x0800_0000);
+        }
+        c.output().map_err(|e| e.to_string())?
+    };
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    // Best-effort branch delete (only our generated loop/ branches).
+    if let Some(b) = branch.filter(|b| b.starts_with("loop/")) {
+        let _ = git(&main, &["branch", "-D", &b]);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

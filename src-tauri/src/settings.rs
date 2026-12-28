@@ -7,6 +7,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use crate::db::Db;
 
 pub const REPO_PATH: &str = "repo_path";
+/// Where per-session worktrees are created. Defaults to `<app-data>/worktrees`. (#3)
+pub const WORKTREE_ROOT: &str = "worktree_root";
 
 pub(crate) fn get(conn: &Connection, key: &str) -> Option<String> {
     conn.query_row(

@@ -66,6 +66,7 @@ nix develop . --command cargo test --manifest-path src-tauri/Cargo.toml --lib
    - **Local repository** — pick your git repo. Every session runs in an isolated git **worktree**
      created from it, so parallel runs never collide and you never choose a folder per run.
    - **Recipes folder** — where recipe `*.yaml` files live.
+   - **Worktree folder** — where per-session worktrees are created (blank = `<app-data>/worktrees`); point it at a fast local disk for large repos. Deleting a session removes its worktree + on-disk logs; a finished session can also have its worktree removed from the detail view.
    - **Editor command** — used by "Open in editor" (`code`, `cursor`, `subl`, …).
    - **Crash recovery** — auto-resume interrupted sessions on launch (on by default).
    - **GitLab** — connect a token (stored in the OS keychain, never in the DB) for the MR gate.

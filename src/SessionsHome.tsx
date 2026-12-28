@@ -202,7 +202,13 @@ function Grid({ onOpen }: { onOpen: (m: Mode) => void }) {
 
   async function del(e: React.MouseEvent, id: string) {
     e.stopPropagation();
-    await api.deleteSession(id);
+    // Delete now also removes the worktree + on-disk logs/diffs. The backend
+    // refuses a live session; we also hide the button for those (below).
+    try {
+      await api.deleteSession(id);
+    } catch {
+      /* ignore — e.g. a race where it went live */
+    }
     refresh();
   }
 
@@ -222,7 +228,9 @@ function Grid({ onOpen }: { onOpen: (m: Mode) => void }) {
           </span>
           <span className="spacer" />
           <span className={`chip chip-${s.status}`}>{statusLabel(s)}</span>
-          <button className="iconbtn scard-del" title="delete" onClick={(e) => del(e, s.id)}>✕</button>
+          {s.status !== "running" && s.status !== "waiting" && (
+            <button className="iconbtn scard-del" title="delete session + worktree" onClick={(e) => del(e, s.id)}>✕</button>
+          )}
         </div>
         <div className="scard-title">{s.name || "(untitled)"}</div>
         <div className="scard-meta muted">

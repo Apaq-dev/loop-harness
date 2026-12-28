@@ -94,6 +94,7 @@ pub fn run() {
             session::read_step_log,
             session::read_artifact,
             session::read_artifact_b64,
+            session::cleanup_worktree,
             session::delete_session,
             session::open_in_editor,
             chat::create_chat_session,

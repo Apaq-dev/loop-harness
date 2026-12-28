@@ -736,10 +736,14 @@ pub(crate) async fn run_session(
     let app_data = app.path().app_data_dir().map_err(|e| e.to_string())?;
 
     // Optionally isolate this session in its own worktree + branch.
+    // Worktree root: the configured setting (#3), else `<app-data>/worktrees`.
+    let worktree_root = with_conn(&app, |c| Ok(crate::settings::get(c, crate::settings::WORKTREE_ROOT)))?
+        .map(PathBuf::from)
+        .unwrap_or_else(|| app_data.join("worktrees"));
     let mut default_cwd = base_cwd.clone();
     if opts.worktree && git::is_repo(&base_cwd) {
         let wt_id = Uuid::new_v4().to_string();
-        let wt_path = app_data.join("worktrees").join(&wt_id);
+        let wt_path = worktree_root.join(&wt_id);
         let _ = std::fs::create_dir_all(wt_path.parent().unwrap());
         let branch = format!("loop/{}", &wt_id[..8]);
         // (#19) Branch from the recipe's base_ref (e.g. origin/main), fetched

@@ -526,11 +526,70 @@ pub fn open_in_editor(state: tauri::State<'_, Db>, path: String) -> Result<(), S
     Ok(())
 }
 
+/// Fetch (status, working_dir) for a session, erroring if it's missing.
+fn status_and_wd(conn: &Connection, id: &str) -> Result<(String, Option<String>), String> {
+    conn.query_row(
+        "SELECT status, working_dir FROM sessions WHERE id = ?1",
+        params![id],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
+    )
+    .map_err(|e| match e {
+        rusqlite::Error::QueryReturnedNoRows => format!("Session '{id}' not found"),
+        other => other.to_string(),
+    })
+}
+
+/// Delete a session: its worktree + branch, its on-disk logs/diffs/artifacts, and
+/// its DB rows (step_runs + artifacts cascade). Refuses while the session is
+/// live, so a running worktree isn't pulled out from under it. (#2)
 #[tauri::command]
-pub fn delete_session(state: tauri::State<'_, Db>, id: String) -> Result<(), String> {
+pub fn delete_session(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Db>,
+    id: String,
+) -> Result<(), String> {
+    use tauri::Manager;
+    let (status, working_dir) = {
+        let conn = state.0.lock().map_err(|e| e.to_string())?;
+        status_and_wd(&conn, &id)?
+    };
+    if status == "running" || status == "waiting" {
+        return Err("Stop the session before deleting it.".into());
+    }
+    if let Some(d) = working_dir.as_deref() {
+        let p = std::path::Path::new(d);
+        if crate::git::is_repo(p) {
+            let _ = crate::git::remove_worktree(p);
+        }
+    }
+    if let Ok(app_data) = app.path().app_data_dir() {
+        let _ = std::fs::remove_dir_all(app_data.join("sessions").join(&id));
+    }
     let conn = state.0.lock().map_err(|e| e.to_string())?;
     conn.execute("DELETE FROM sessions WHERE id = ?1", params![id])
         .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Remove a finished session's worktree + branch but keep the session record
+/// (its diff is already captured). Refuses while the session is live. (#3)
+#[tauri::command]
+pub fn cleanup_worktree(state: tauri::State<'_, Db>, id: String) -> Result<(), String> {
+    let (status, working_dir) = {
+        let conn = state.0.lock().map_err(|e| e.to_string())?;
+        status_and_wd(&conn, &id)?
+    };
+    if status == "running" || status == "waiting" {
+        return Err("Stop the session before cleaning its worktree.".into());
+    }
+    let d = working_dir.ok_or("This session has no worktree.")?;
+    let p = std::path::Path::new(&d);
+    if !crate::git::is_repo(p) {
+        return Err("The worktree is already gone.".into());
+    }
+    crate::git::remove_worktree(p)?;
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    let _ = conn.execute("UPDATE sessions SET working_dir = NULL WHERE id = ?1", params![id]);
     Ok(())
 }
 

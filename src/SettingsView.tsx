@@ -15,6 +15,7 @@ export function SettingsView({
 }) {
   const [repo, setRepo] = useState("");
   const [recipes, setRecipes] = useState("");
+  const [worktreeRoot, setWorktreeRoot] = useState("");
   const [editor, setEditor] = useState("code");
   const [autoResume, setAutoResume] = useState(true);
   const [mcpEnabled, setMcpEnabled] = useState(true);
@@ -38,6 +39,7 @@ export function SettingsView({
   useEffect(() => {
     api.getSetting("repo_path").then((v) => setRepo(v ?? ""));
     api.getSetting("recipes_dir").then((v) => v && setRecipes(v));
+    api.getSetting("worktree_root").then((v) => v && setWorktreeRoot(v));
     api.getSetting("editor_cmd").then((v) => v && setEditor(v));
     api.getSetting("auto_resume").then((v) => setAutoResume(v !== "false"));
     api.getSetting("mcp_enabled").then((v) => setMcpEnabled(v !== "false"));
@@ -67,6 +69,7 @@ export function SettingsView({
   async function save() {
     await api.setSetting("repo_path", repo.trim());
     await api.setSetting("recipes_dir", recipes.trim());
+    await api.setSetting("worktree_root", worktreeRoot.trim());
     await api.setSetting("editor_cmd", editor.trim() || "code");
     await api.setSetting("auto_resume", autoResume ? "true" : "false");
     await api.setSetting("mcp_enabled", mcpEnabled ? "true" : "false");
@@ -100,6 +103,13 @@ export function SettingsView({
       <h3>Recipes folder</h3>
       <p className="muted">Where loop recipe YAML files live (for a third-party agent to edit).</p>
       <input className="mono" style={{ width: "100%", maxWidth: 620 }} value={recipes} onChange={(e) => setRecipes(e.target.value)} />
+
+      <h3>Worktree folder</h3>
+      <p className="muted">
+        Where per-session git worktrees are created. Leave blank for the default
+        (<code>&lt;app-data&gt;/worktrees</code>); point it at a fast local disk for large repos.
+      </p>
+      <input className="mono" style={{ width: "100%", maxWidth: 620 }} value={worktreeRoot} placeholder="(default)" onChange={(e) => setWorktreeRoot(e.target.value)} />
 
       <h3>Editor command</h3>
       <p className="muted">Used by “Open in editor” on a session's worktree (e.g. <code>code</code>, <code>cursor</code>, <code>subl</code>).</p>

@@ -144,7 +144,7 @@ export function SessionDetailView({ detail }: { detail: SessionDetail }) {
         {(detail.cost_usd > 0 || detail.tokens > 0) &&
           ` · $${detail.cost_usd.toFixed(4)} · ${detail.tokens.toLocaleString()} tokens`}
       </p>
-      <WorktreeBar path={detail.working_dir} branch={detail.branch} />
+      <WorktreeBar path={detail.working_dir} branch={detail.branch} sessionId={detail.id} />
 
       <h3>Loop graph <span className="muted" style={{ fontWeight: 400 }}>· drag to arrange · click a step</span></h3>
       <SessionGraph snapshot={detail.snapshot} runs={detail.step_runs} onSelect={setSelected} />
