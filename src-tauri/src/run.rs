@@ -702,8 +702,19 @@ pub(crate) async fn run_session(
     opts: RunOpts,
     id_tx: Option<oneshot::Sender<String>>,
 ) -> Result<String, String> {
-    let def = with_conn(&app, |c| Ok(pipeline::fetch(c, &pipeline_id)?.definition))?;
+    // (#27) Refresh pipelines from their recipe files first, so a run never
+    // silently uses a stale imported copy. A file that doesn't parse is skipped
+    // by import_dir, so we fall back to the last-good stored copy.
+    let recipes_folder = crate::recipes::resolve_recipes_dir(&app);
+    let old_json = with_conn(&app, |c| {
+        Ok(serde_json::to_string(&pipeline::fetch(c, &pipeline_id)?.definition).unwrap_or_default())
+    })?;
+    let def = with_conn(&app, |c| {
+        let _ = crate::recipes::import_dir(c, &recipes_folder);
+        Ok(pipeline::fetch(c, &pipeline_id)?.definition)
+    })?;
     let snapshot = serde_json::to_string(&def).map_err(|e| e.to_string())?;
+    let was_stale = snapshot != old_json;
     // Use the pipeline's working dir, else the repo configured in Settings.
     let configured_repo = with_conn(&app, |c| {
         Ok(crate::settings::get(c, crate::settings::REPO_PATH))
@@ -748,6 +759,19 @@ pub(crate) async fn run_session(
             default_cwd.to_str(),
         )
     })?;
+    // (#27) Leave a visible sign when the run picked up edits that hadn't been
+    // reloaded — the run uses the fresh copy, not the stale one it would have.
+    if was_stale {
+        let _ = app.emit(
+            "run:log",
+            executor::LogEvent {
+                session_id: session_id.clone(),
+                step_run_id: session_id.clone(),
+                stream: "agent",
+                line: "[recipe reloaded from file — the imported copy was out of date]".into(),
+            },
+        );
+    }
     // Persist the run variables so the session can be resumed after a restart.
     let vars_json = serde_json::to_string(&opts.vars).unwrap_or_default();
     with_conn(&app, |c| session::set_run_vars(c, &session_id, &vars_json))?;

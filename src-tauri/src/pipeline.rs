@@ -161,6 +161,15 @@ fn remove(conn: &Connection, id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Delete the imported pipeline with this name, if any. Returns whether a row was
+/// removed. Used when a recipe file is deleted so the loop doesn't linger. (#26)
+pub(crate) fn remove_by_name(conn: &Connection, name: &str) -> Result<bool, String> {
+    let affected = conn
+        .execute("DELETE FROM pipelines WHERE name = ?1", params![name])
+        .map_err(|e| e.to_string())?;
+    Ok(affected > 0)
+}
+
 // ---- Tauri command wrappers ----
 
 #[tauri::command]

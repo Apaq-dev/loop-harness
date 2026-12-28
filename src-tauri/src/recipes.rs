@@ -39,6 +39,18 @@ pub fn default_recipes_dir(app: AppHandle) -> Result<String, String> {
     Ok(dir_or_default(&app, None)?.to_string_lossy().into_owned())
 }
 
+/// The active recipes folder: the configured `recipes_dir` setting, else default.
+pub(crate) fn resolve_recipes_dir(app: &AppHandle) -> PathBuf {
+    let configured = {
+        let db = app.state::<Db>();
+        db.0.lock().ok().and_then(|c| crate::settings::get(&c, "recipes_dir"))
+    };
+    configured
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| dir_or_default(app, None).unwrap_or_default())
+}
+
 /// Write a pipeline to `<dir>/<slug>.json` (pretty, prompt-friendly). Returns the path.
 #[tauri::command]
 pub fn export_pipeline(
@@ -154,7 +166,8 @@ the app's source code.
 Each `*.yaml` file in the recipes folder is one **recipe**: an ordered list of
 **phases**, each phase a list of small, prompt-first **steps**. Edit a file, then
 click **Reload** in the app (or save via the `loops_save` MCP tool, which
-validates it).
+validates it). Starting a session also reloads recipes from their files first, so
+a run always uses the latest — never a stale imported copy.
 
 ---
 

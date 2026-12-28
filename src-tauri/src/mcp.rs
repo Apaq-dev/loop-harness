@@ -277,8 +277,26 @@ fn loops_save(st: &McpState, name: &str, yaml: &str) -> Result<String, String> {
 fn loops_delete(st: &McpState, name: &str) -> Result<String, String> {
     let dir = recipes_dir(&st.app);
     let path = find_recipe_file(&dir, name).ok_or_else(|| format!("No loop named '{name}'."))?;
+    // The recipe's declared name is how it's imported — grab it before deleting so
+    // we can also drop the imported copy (else the loop lingers in the DB). (#26)
+    let def_name = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| crate::recipe_yaml::parse(&s).ok())
+        .map(|d| d.name);
     std::fs::remove_file(&path).map_err(|e| e.to_string())?;
-    Ok(format!("Deleted {}.", path.display()))
+    let also = match def_name {
+        Some(n) => {
+            let db = st.app.state::<Db>();
+            let conn = db.0.lock().map_err(|e| e.to_string())?;
+            pipeline::remove_by_name(&conn, &n)?
+        }
+        None => false,
+    };
+    Ok(format!(
+        "Deleted {}{}.",
+        path.display(),
+        if also { " and its imported loop" } else { "" }
+    ))
 }
 
 // ---- session tools ----

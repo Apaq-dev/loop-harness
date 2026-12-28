@@ -13,7 +13,8 @@ the app's source code.
 Each `*.yaml` file in the recipes folder is one **recipe**: an ordered list of
 **phases**, each phase a list of small, prompt-first **steps**. Edit a file, then
 click **Reload** in the app (or save via the `loops_save` MCP tool, which
-validates it).
+validates it). Starting a session also reloads recipes from their files first, so
+a run always uses the latest — never a stale imported copy.
 
 ---
 
