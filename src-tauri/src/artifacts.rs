@@ -8,8 +8,18 @@ use rusqlite::Connection;
 
 use crate::session;
 
-/// How the UI should render an artifact, inferred from its extension.
+/// How the UI should render an artifact, inferred from its file name.
 pub fn kind_from_path(path: &Path) -> &'static str {
+    let name = path
+        .file_name()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    // A `*.chart.json` is a declarative chart spec rendered by the built-in
+    // (dependency-free) SVG renderer — checked before the plain-json case.
+    if name.ends_with(".chart.json") {
+        return "chart";
+    }
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -117,6 +127,7 @@ mod tests {
         assert_eq!(kind_from_path(Path::new("chart.svg")), "svg");
         assert_eq!(kind_from_path(Path::new("p.PNG")), "image");
         assert_eq!(kind_from_path(Path::new("d.json")), "json");
+        assert_eq!(kind_from_path(Path::new("metrics.chart.json")), "chart");
         assert_eq!(kind_from_path(Path::new("notes")), "text");
     }
 

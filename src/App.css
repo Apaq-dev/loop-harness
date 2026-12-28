@@ -648,3 +648,9 @@ table.fleet tbody tr:hover { background: var(--panel-hover); }
   font-family: var(--mono); font-size: 12px; line-height: 1.5; color: var(--text);
   white-space: pre; tab-size: 2;
 }
+.chart-title { font-weight: 600; margin-bottom: 10px; color: var(--text); }
+.chartsvg { display: block; }
+.chart-axis { stroke: var(--border-strong); stroke-width: 1; }
+.chart-bar { fill: var(--accent); }
+.chart-line { fill: none; stroke: var(--accent); stroke-width: 2.5; stroke-linejoin: round; }
+.chart-label { fill: var(--text-muted); font-size: 11px; }

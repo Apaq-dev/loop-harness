@@ -324,6 +324,9 @@ function ArtifactContent({ art }: { art: ArtifactRecord }) {
     // sandbox="" → no scripts, no same-origin: the content can't reach the app.
     return <iframe className="artframe artframe-doc" sandbox="" srcDoc={doc} title={artifactTitle(art)} />;
   }
+  if (art.kind === "chart") {
+    return <ChartView text={state.text || ""} />;
+  }
   if (art.kind === "json") {
     let pretty = state.text || "";
     try {
@@ -334,6 +337,64 @@ function ArtifactContent({ art }: { art: ArtifactRecord }) {
     return <pre className="artframe artcode">{pretty}</pre>;
   }
   return <pre className="artframe artcode">{state.text || "(empty)"}</pre>;
+}
+
+type ChartPoint = { label: string; value: number };
+type ChartSpec = { type?: string; title?: string; data?: ChartPoint[] };
+
+/** Built-in, dependency-free renderer for a `.chart.json` spec:
+ *  { "type": "bar"|"line", "title": "...", "data": [{"label","value"}, ...] }.
+ *  Drawn as themed SVG from numeric data only (no external lib, no HTML). */
+function ChartView({ text }: { text: string }) {
+  let spec: ChartSpec = {};
+  try {
+    spec = JSON.parse(text);
+  } catch {
+    return <pre className="artframe artcode">Invalid chart JSON:{"\n\n"}{text}</pre>;
+  }
+  const data = (spec.data || []).filter((d) => d && typeof d.value === "number");
+  if (data.length === 0) return <pre className="artframe artcode">{text || "(empty chart)"}</pre>;
+
+  const W = 680;
+  const H = 300;
+  const pad = 40;
+  const slot = (W - pad * 2) / data.length;
+  const max = Math.max(...data.map((d) => d.value), 0) || 1;
+  const yOf = (v: number) => H - pad - (v / max) * (H - pad * 2);
+  const isLine = spec.type === "line";
+
+  return (
+    <div className="artframe" style={{ padding: 16 }}>
+      {spec.title && <div className="chart-title">{spec.title}</div>}
+      <svg viewBox={`0 0 ${W} ${H}`} width="100%" className="chartsvg">
+        <line className="chart-axis" x1={pad} y1={H - pad} x2={W - pad} y2={H - pad} />
+        <line className="chart-axis" x1={pad} y1={pad} x2={pad} y2={H - pad} />
+        {isLine ? (
+          <polyline
+            className="chart-line"
+            points={data.map((d, i) => `${pad + slot * i + slot / 2},${yOf(d.value)}`).join(" ")}
+          />
+        ) : (
+          data.map((d, i) => (
+            <rect
+              key={i}
+              className="chart-bar"
+              x={pad + slot * i + slot * 0.15}
+              y={yOf(d.value)}
+              width={slot * 0.7}
+              height={H - pad - yOf(d.value)}
+              rx={3}
+            />
+          ))
+        )}
+        {data.map((d, i) => (
+          <text key={i} className="chart-label" x={pad + slot * i + slot / 2} y={H - pad + 16} textAnchor="middle">
+            {d.label}
+          </text>
+        ))}
+      </svg>
+    </div>
+  );
 }
 
 function isFullDoc(s: string): boolean {
