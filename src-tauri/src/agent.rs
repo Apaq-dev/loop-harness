@@ -87,7 +87,7 @@ fn build_args(
         session_flag.into(),
         session_val.to_string(),
         "--permission-mode".into(),
-        permission_flag(&role.permission_mode).to_string(),
+        permission_flag(&role.permission_mode.clone().unwrap_or_default()).to_string(),
     ];
 
     if let Some(model) = role.model.as_deref().or(default_model) {
@@ -362,7 +362,7 @@ mod tests {
             effort: None,
             allowed_tools: vec!["Bash".into(), "Edit".into()],
             disallowed_tools: vec![],
-            permission_mode: PermissionMode::AcceptEdits,
+            permission_mode: Some(PermissionMode::AcceptEdits),
         }
     }
 

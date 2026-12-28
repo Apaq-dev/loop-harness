@@ -158,7 +158,7 @@ fn default_roles() -> Vec<AgentRole> {
         effort: None,
         allowed_tools: vec![],
         disallowed_tools: vec![],
-        permission_mode: perm,
+        permission_mode: Some(perm),
     };
     vec![
         mk("planner", "Planner", "You are a planning expert. Be concrete and concise. Do not write code.", PermissionMode::Plan),
@@ -188,7 +188,9 @@ pub fn parse(yaml: &str) -> Result<PipelineDefinition, String> {
                 effort: ry.effort.clone(),
                 allowed_tools: ry.allow.clone(),
                 disallowed_tools: ry.disallow.clone(),
-                permission_mode: permission(ry.permission.as_deref()),
+                // None when the recipe omits `permission:` so a matching expert
+                // (or the engine default) can fill it. (#20)
+                permission_mode: ry.permission.as_deref().map(|p| permission(Some(p))),
             })
             .collect()
     };

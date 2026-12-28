@@ -18,7 +18,7 @@ fn role(id: &str, name: &str, system: &str, perm: PermissionMode) -> AgentRole {
         effort: None,
         allowed_tools: vec![],
         disallowed_tools: vec![],
-        permission_mode: perm,
+        permission_mode: Some(perm),
     }
 }
 

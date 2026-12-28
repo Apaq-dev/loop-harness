@@ -52,8 +52,10 @@ pub struct AgentRole {
     pub allowed_tools: Vec<String>,
     #[serde(default)]
     pub disallowed_tools: Vec<String>,
+    /// `None` = not set by the recipe → inherits a matching expert's permission,
+    /// else the engine default (`acceptEdits`). (#20)
     #[serde(default)]
-    pub permission_mode: PermissionMode,
+    pub permission_mode: Option<PermissionMode>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]

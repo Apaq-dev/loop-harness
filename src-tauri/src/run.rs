@@ -753,7 +753,7 @@ pub(crate) async fn run_session(
 async fn drive(
     app: AppHandle,
     session_id: String,
-    def: PipelineDefinition,
+    mut def: PipelineDefinition,
     default_cwd: PathBuf,
     vars: BTreeMap<String, String>,
     start_index: usize,
@@ -761,6 +761,22 @@ async fn drive(
 ) -> Result<String, String> {
     let app_data = app.path().app_data_dir().map_err(|e| e.to_string())?;
     emit_status(&app, &session_id, "running");
+
+    // (#20) Fill a role's model/permission from a matching expert when the recipe
+    // left them unset (so expert model/permission are actually applied).
+    with_conn(&app, |c| {
+        for role in &mut def.roles {
+            if let Some((model, perm)) = crate::experts::role_defaults(c, &role.id) {
+                if role.model.is_none() {
+                    role.model = model;
+                }
+                if role.permission_mode.is_none() {
+                    role.permission_mode = perm;
+                }
+            }
+        }
+        Ok(())
+    })?;
 
     // Keep the machine awake for the duration of the run.
     let _awake = power::KeepAwake::acquire("loop-harness session");

@@ -48,6 +48,7 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<KnowledgeEntry> {
 const COLS: &str =
     "id, project_id, kind, title, body, tags, source_session_id, weight, created_at";
 
+#[allow(clippy::too_many_arguments)]
 fn add(
     conn: &Connection,
     project_id: &str,
@@ -55,14 +56,15 @@ fn add(
     title: &str,
     body: &str,
     tags: &str,
+    weight: f64,
     source_session_id: Option<&str>,
 ) -> Result<KnowledgeEntry, String> {
     let id = Uuid::new_v4().to_string();
     let now = Utc::now().to_rfc3339();
     conn.execute(
         "INSERT INTO knowledge (id, project_id, kind, title, body, tags, source_session_id, weight, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1.0, ?8)",
-        params![id, project_id, kind, title, body, tags, source_session_id, now],
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![id, project_id, kind, title, body, tags, source_session_id, weight, now],
     )
     .map_err(|e| e.to_string())?;
     Ok(KnowledgeEntry {
@@ -73,7 +75,7 @@ fn add(
         body: body.to_string(),
         tags: tags.to_string(),
         source_session_id: source_session_id.map(str::to_string),
-        weight: 1.0,
+        weight,
         created_at: now,
     })
 }
@@ -90,21 +92,47 @@ fn list(conn: &Connection, project_id: &str) -> Result<Vec<KnowledgeEntry>, Stri
     rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
 }
 
-/// Split a query into lowercased terms worth matching on.
+/// Very common words that match almost anything and so add noise, not signal.
+const STOP_WORDS: &[&str] = &[
+    "the", "and", "for", "with", "that", "this", "you", "are", "was", "not", "from", "into",
+    "your", "but", "all", "any", "can", "how", "why", "use", "set", "add", "its", "has", "have",
+    "will", "when", "then", "than", "out", "per", "via", "should", "must", "does", "whatever",
+];
+
+/// Split a query into lowercased terms worth matching on (3+ chars, no stop words).
 fn tokenize(text: &str) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     text.to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
         .filter(|t| t.len() >= 3)
+        .filter(|t| !STOP_WORDS.contains(t))
         .filter(|t| seen.insert(t.to_string()))
         .map(|t| t.to_string())
         .collect()
 }
 
+/// Score an entry against query terms. Title/tag hits weigh more than body hits,
+/// and the score is normalized by entry size so a long generic entry doesn't
+/// outrank a short precise one; `weight` scales the result. (#24)
 fn relevance(entry: &KnowledgeEntry, terms: &[String]) -> f64 {
-    let hay = format!("{} {} {}", entry.title, entry.body, entry.tags).to_lowercase();
-    let hits = terms.iter().filter(|t| hay.contains(t.as_str())).count();
-    hits as f64 * entry.weight.max(0.0)
+    let title = entry.title.to_lowercase();
+    let tags = entry.tags.to_lowercase();
+    let body = entry.body.to_lowercase();
+    let mut score = 0.0;
+    for t in terms {
+        if title.contains(t.as_str()) {
+            score += 3.0;
+        } else if tags.contains(t.as_str()) {
+            score += 2.0;
+        } else if body.contains(t.as_str()) {
+            score += 1.0;
+        }
+    }
+    if score <= 0.0 {
+        return 0.0;
+    }
+    let size = tokenize(&format!("{title} {tags} {body}")).len().max(1) as f64;
+    (score / size.sqrt()) * entry.weight.max(0.0)
 }
 
 /// Return the most relevant entries for `query` within a project (score > 0).
@@ -151,9 +179,10 @@ pub fn add_knowledge(
     title: String,
     body: String,
     tags: String,
+    weight: Option<f64>,
 ) -> Result<KnowledgeEntry, String> {
     let conn = state.0.lock().map_err(|e| e.to_string())?;
-    add(&conn, &project_id, &kind, &title, &body, &tags, None)
+    add(&conn, &project_id, &kind, &title, &body, &tags, weight.unwrap_or(1.0), None)
 }
 
 #[tauri::command]
@@ -221,16 +250,17 @@ mod tests {
     }
 
     #[test]
-    fn tokenize_drops_short_and_dups() {
-        assert_eq!(tokenize("Fix the Flaky  flaky test!!"), vec!["fix", "the", "flaky", "test"]);
+    fn tokenize_drops_short_stop_and_dups() {
+        // "the" is now a stop word; "is" is too short.
+        assert_eq!(tokenize("Fix the Flaky  flaky test!!"), vec!["fix", "flaky", "test"]);
     }
 
     #[test]
     fn retrieve_ranks_by_relevance() {
         let conn = mem();
-        add(&conn, "proj", "convention", "Use pnpm", "Always use pnpm not npm", "build", None).unwrap();
-        add(&conn, "proj", "pitfall", "Flaky login test", "Login test is timing-sensitive; add waits", "test,login", None).unwrap();
-        add(&conn, "other", "x", "unrelated", "nothing", "", None).unwrap();
+        add(&conn, "proj", "convention", "Use pnpm", "Always use pnpm not npm", "build", 1.0, None).unwrap();
+        add(&conn, "proj", "pitfall", "Flaky login test", "Login test is timing-sensitive; add waits", "test,login", 1.0, None).unwrap();
+        add(&conn, "other", "x", "unrelated", "nothing", "", 1.0, None).unwrap();
 
         let hits = retrieve(&conn, "proj", "the login test is flaky", 5).unwrap();
         assert_eq!(hits.len(), 1, "only the login pitfall matches, scoped to project");
@@ -241,9 +271,18 @@ mod tests {
     }
 
     #[test]
+    fn weight_boosts_ranking() {
+        let conn = mem();
+        add(&conn, "p", "pref", "deploy notes", "deploy carefully", "deploy", 1.0, None).unwrap();
+        add(&conn, "p", "pitfall", "deploy rule", "deploy carefully", "deploy", 5.0, None).unwrap();
+        let hits = retrieve(&conn, "p", "deploy", 5).unwrap();
+        assert_eq!(hits[0].title, "deploy rule", "higher weight ranks first");
+    }
+
+    #[test]
     fn format_injects_entries() {
         let conn = mem();
-        let e = add(&conn, "p", "convention", "Use pnpm", "not npm", "", None).unwrap();
+        let e = add(&conn, "p", "convention", "Use pnpm", "not npm", "", 1.0, None).unwrap();
         let text = format_for_prompt(&[e]).unwrap();
         assert!(text.contains("Project knowledge"));
         assert!(text.contains("[convention] Use pnpm: not npm"));

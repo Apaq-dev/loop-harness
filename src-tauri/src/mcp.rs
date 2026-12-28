@@ -108,7 +108,7 @@ fn tool_specs() -> Value {
         { "name": "experts_list", "description": "List the agent experts (reusable personas; a recipe role with a matching id inherits the expert's prompt + memory).", "inputSchema": obj(json!({}), &[]) },
         { "name": "experts_save", "description": "Create or update an expert persona. Use an 'id' that matches the recipe role it should back (e.g. monolith-coder).", "inputSchema": obj(json!({ "id": { "type": "string" }, "name": { "type": "string" }, "system_prompt": { "type": "string" }, "model": { "type": "string" }, "permission": { "type": "string", "description": "default|acceptEdits|plan|bypassPermissions" }, "domain": { "type": "string" } }), &["name"]) },
         { "name": "experts_delete", "description": "Delete an expert by id.", "inputSchema": obj(json!({ "id": { "type": "string" } }), &["id"]) },
-        { "name": "knowledge_add", "description": "Add a memory/knowledge entry. Set 'expert' to attach it to an expert's memory, or 'project' (defaults to 'default').", "inputSchema": obj(json!({ "expert": { "type": "string" }, "project": { "type": "string" }, "kind": { "type": "string", "description": "convention|fix|pitfall|pref" }, "title": { "type": "string" }, "body": { "type": "string" }, "tags": { "type": "string" } }), &["title", "body"]) },
+        { "name": "knowledge_add", "description": "Add a memory/knowledge entry. Set 'expert' to attach it to an expert's memory, or 'project' (defaults to 'default').", "inputSchema": obj(json!({ "expert": { "type": "string" }, "project": { "type": "string" }, "kind": { "type": "string", "description": "convention|fix|pitfall|pref" }, "title": { "type": "string" }, "body": { "type": "string" }, "tags": { "type": "string" }, "weight": { "type": "number", "description": "Relevance multiplier (default 1.0); raise for must-always-apply rules." } }), &["title", "body"]) },
         { "name": "knowledge_list", "description": "List memory/knowledge entries for an 'expert' or 'project'.", "inputSchema": obj(json!({ "expert": { "type": "string" }, "project": { "type": "string" } }), &[]) },
     ])
 }
@@ -389,6 +389,7 @@ fn knowledge_project(args: &Value) -> String {
 fn knowledge_add(st: &McpState, args: &Value) -> Result<String, String> {
     let g = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_string);
     let project = knowledge_project(args);
+    let weight = args.get("weight").and_then(Value::as_f64);
     knowledge::add_knowledge(
         st.app.state::<Db>(),
         project.clone(),
@@ -396,6 +397,7 @@ fn knowledge_add(st: &McpState, args: &Value) -> Result<String, String> {
         g("title").ok_or("title required")?,
         g("body").ok_or("body required")?,
         g("tags").unwrap_or_default(),
+        weight,
     )?;
     Ok(format!("Added to {project}."))
 }

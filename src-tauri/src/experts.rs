@@ -37,6 +37,31 @@ pub fn memory_key(expert_id: &str) -> String {
     format!("expert:{expert_id}")
 }
 
+/// The `model` + `permission` a matching expert contributes as defaults to a
+/// recipe role that leaves them unset. (#20)
+pub(crate) fn role_defaults(
+    conn: &Connection,
+    role_id: &str,
+) -> Option<(Option<String>, Option<crate::model::PermissionMode>)> {
+    use crate::model::PermissionMode;
+    let expert = conn
+        .query_row(
+            &format!("SELECT {COLS} FROM experts WHERE id = ?1"),
+            params![role_id],
+            row,
+        )
+        .ok()?;
+    let perm = match expert.permission_mode.as_str() {
+        "plan" => Some(PermissionMode::Plan),
+        "default" => Some(PermissionMode::Default),
+        "bypassPermissions" => Some(PermissionMode::BypassPermissions),
+        "acceptEdits" => Some(PermissionMode::AcceptEdits),
+        _ => None,
+    };
+    let model = expert.model.clone().filter(|m| !m.trim().is_empty());
+    Some((model, perm))
+}
+
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Expert> {
     Ok(Expert {
         id: r.get(0)?,
