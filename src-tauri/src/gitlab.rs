@@ -328,7 +328,11 @@ pub fn babysit_mr(
     pipeline_id: String,
     max_iterations: u32,
     poll_secs: u64,
+    require_threads: Option<bool>,
 ) -> Result<(), String> {
+    // Default: require resolved threads. Pass false to let humans keep some
+    // threads open on purpose (bot comments, merge-time notices). (#16)
+    let require_threads = require_threads.unwrap_or(true);
     tauri::async_runtime::spawn(async move {
         for _ in 0..max_iterations.max(1) {
             let status = match fetch_mr_status(&project, mr_iid).await {
@@ -346,14 +350,18 @@ pub fn babysit_mr(
                     "unresolved": status.unresolved_threads,
                 }),
             );
-            if status.pipeline_status == "success" && status.unresolved_threads == 0 {
-                break; // green + resolved
+            if status.pipeline_status == "success"
+                && (!require_threads || status.unresolved_threads == 0)
+            {
+                break; // green (+ threads resolved unless opted out)
             }
 
             let mut vars = BTreeMap::new();
             vars.insert("task".to_string(), build_babysit_task(mr_iid, &status));
             vars.insert("mr_iid".to_string(), mr_iid.to_string());
             vars.insert("mr_branch".to_string(), status.source_branch.clone());
+            // (#15) bind {{project}} so a recipe's gitlab_mr gate resolves it.
+            vars.insert("project".to_string(), project.clone());
             let opts = run::RunOpts {
                 worktree: true,
                 vars,

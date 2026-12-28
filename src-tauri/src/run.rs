@@ -649,7 +649,17 @@ pub async fn run_pipeline(
     if let Some(t) = task.filter(|t| !t.trim().is_empty()) {
         vars.insert("task".to_string(), t);
     }
-    // Isolate runs in a worktree when the working dir is a git repo.
+    spawn_session(app, pipeline_id, vars).await
+}
+
+/// Start a session in the background (worktree-isolated) with the given launch
+/// variables, returning its id as soon as the row exists. Shared by the UI
+/// (`run_pipeline`) and the MCP `sessions_start` tool.
+pub(crate) async fn spawn_session(
+    app: AppHandle,
+    pipeline_id: String,
+    vars: BTreeMap<String, String>,
+) -> Result<String, String> {
     let opts = RunOpts { worktree: true, vars };
     let (tx, rx) = oneshot::channel();
     tauri::async_runtime::spawn(run_session(app, pipeline_id, opts, Some(tx)));

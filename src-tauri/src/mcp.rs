@@ -99,7 +99,7 @@ fn tool_specs() -> Value {
         { "name": "loops_get", "description": "Read a loop's recipe YAML.", "inputSchema": obj(json!({ "name": { "type": "string" } }), &["name"]) },
         { "name": "loops_save", "description": "Create or improve a loop: validates the recipe YAML, writes it, and imports it.", "inputSchema": obj(json!({ "name": { "type": "string" }, "yaml": { "type": "string" } }), &["name", "yaml"]) },
         { "name": "loops_delete", "description": "Delete a loop's recipe file.", "inputSchema": obj(json!({ "name": { "type": "string" } }), &["name"]) },
-        { "name": "sessions_start", "description": "Start a session: run a loop on a task. Returns the session id.", "inputSchema": obj(json!({ "loop": { "type": "string" }, "task": { "type": "string" } }), &["loop"]) },
+        { "name": "sessions_start", "description": "Start a session: run a loop on a task. Returns the session id. Pass 'vars' to bind launch placeholders (e.g. mr_iid, mr_branch, project).", "inputSchema": obj(json!({ "loop": { "type": "string" }, "task": { "type": "string" }, "vars": { "type": "object", "description": "Extra {{placeholder}} values, e.g. {\"mr_iid\":\"42\"}" } }), &["loop"]) },
         { "name": "sessions_list", "description": "List sessions (optionally filter by status).", "inputSchema": obj(json!({ "status": { "type": "string" } }), &[]) },
         { "name": "sessions_get", "description": "Get a session's progress: status, current step, blocked?, cost, and a recent log tail.", "inputSchema": obj(json!({ "id": { "type": "string" } }), &["id"]) },
         { "name": "sessions_continue", "description": "Continue a session paused at a checkpoint, with optional guidance.", "inputSchema": obj(json!({ "id": { "type": "string" }, "guidance": { "type": "string" } }), &["id"]) },
@@ -124,7 +124,18 @@ async fn call_tool(st: &McpState, params: Option<&Value>) -> Result<Value, Strin
         "loops_get" => loops_get(st, &s("name").ok_or("name required")?),
         "loops_save" => loops_save(st, &s("name").ok_or("name required")?, &s("yaml").ok_or("yaml required")?),
         "loops_delete" => loops_delete(st, &s("name").ok_or("name required")?),
-        "sessions_start" => sessions_start(st, &s("loop").ok_or("loop required")?, s("task")).await,
+        "sessions_start" => {
+            let vars = args
+                .get("vars")
+                .and_then(Value::as_object)
+                .map(|o| {
+                    o.iter()
+                        .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                        .collect::<std::collections::BTreeMap<String, String>>()
+                })
+                .unwrap_or_default();
+            sessions_start(st, &s("loop").ok_or("loop required")?, s("task"), vars).await
+        }
         "sessions_list" => sessions_list(st, s("status")),
         "sessions_get" => sessions_get(st, &s("id").ok_or("id required")?),
         "sessions_continue" => {
@@ -246,14 +257,22 @@ fn loops_delete(st: &McpState, name: &str) -> Result<String, String> {
 
 // ---- session tools ----
 
-async fn sessions_start(st: &McpState, loop_name: &str, task: Option<String>) -> Result<String, String> {
+async fn sessions_start(
+    st: &McpState,
+    loop_name: &str,
+    task: Option<String>,
+    mut vars: std::collections::BTreeMap<String, String>,
+) -> Result<String, String> {
     let pid = {
         let db = st.app.state::<Db>();
         let conn = db.0.lock().map_err(|e| e.to_string())?;
         pipeline::list(&conn)?.into_iter().find(|p| p.name == loop_name).map(|p| p.id)
     }
     .ok_or_else(|| format!("No loop named '{loop_name}'. Use loops_list to see them."))?;
-    let sid = run::run_pipeline(st.app.clone(), pid, task).await?;
+    if let Some(t) = task.filter(|t| !t.trim().is_empty()) {
+        vars.insert("task".to_string(), t);
+    }
+    let sid = run::spawn_session(st.app.clone(), pid, vars).await?;
     Ok(format!("Started session {sid}. Check it with sessions_get id={sid}."))
 }
 
