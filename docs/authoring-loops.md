@@ -85,6 +85,21 @@ e.g. a planner writes `.loop/plan.md` and `.loop/scope.txt`; the scope-guard gat
 reads `.loop/scope.txt`; a test-router writes `testng-issue.xml` and the test gate
 runs it. State lives on disk, not in memory.
 
+**Reserved `.loop/` files the engine understands:**
+- `.loop/vars.env` — `KEY=VALUE` lines are merged into `{{placeholders}}` at
+  substitution time (launch vars win). Lets a step hand a value — e.g. an MR iid —
+  to a later agent prompt or the `gitlab_mr` gate's `mr:`.
+- `.loop/context.txt` — appended to the knowledge-retrieval query of every agent
+  step, so an early step can surface task-specific terms (issue title, modules,
+  labels) that sharpen which memory is retrieved.
+- `.loop/STOP` — if an agent writes it, the current loop ends immediately (not
+  passed) with its content shown in the log. Use it when the loop can't succeed.
+- `.loop/base.txt` — written by the engine: the session's base commit, so a
+  scope-guard gate can `git diff` against it (catching new + committed files too).
+
+When starting a session from Claude Code, `sessions_start` also takes a `vars`
+object to bind launch placeholders (e.g. `mr_iid`).
+
 ---
 
 ## 2. Top-level keys
@@ -105,6 +120,15 @@ test: npm test                  # what `gate: tests` runs
 roles: [ ... ]
 phases: [ ... ]
 ```
+
+**More fields you can set:**
+- Top-level: `base_ref` (git ref to branch the worktree from, e.g. `origin/main`,
+  fetched first) and `shell` (default shell for command gates — `bash`/`sh`/`cmd`/
+  `powershell`; `bash` resolves to Git Bash on Windows).
+- Roles: `effort` (`claude --effort`) and `disallow` (deny tools even if otherwise
+  allowed, e.g. `Bash(git push:*)`).
+- Agent steps: `cwd`, `add_dirs`. Command gates: `shell`, `cwd`, `env`.
+- `gitlab_mr` gate: `manual_ok: true` passes a pipeline blocked only on manual jobs.
 
 ## 3. Roles (and experts)
 A role is an agent persona. A recipe role whose `id` matches a saved **expert**
@@ -145,7 +169,7 @@ memory model and a worked "create the experts via MCP" example.
 
 ## 4. Phases
 A phase runs its steps in order. Plain phase = runs **once**. Add `loop:` to repeat
-the phase until its **last gate** passes.
+the phase until **all its gates pass** (an iteration fails at the first failing gate).
 
 ```yaml
 phases:
@@ -177,8 +201,8 @@ can contain colons, punctuation, and multiple lines safely:
 ```
 
 **Gate step** — a shell command that must exit 0; `tests` means the top-level
-`test:` command. In a `loop:`, the **last** gate is the one the loop retries until
-it passes. (Remember: no placeholder substitution in gate commands.)
+`test:` command. In a `loop:`, every gate must pass; the loop retries while any gate fails and
+feeds the first failing gate's output back. (Remember: no placeholder substitution in gate commands.)
 ```yaml
 - gate: tests                   # or any command, e.g. "cargo test"
 - gate: bash scripts/scope-guard.sh && mvn -q test -Dsurefire.suiteXmlFiles=testng-issue.xml
@@ -236,18 +260,19 @@ name: Advanced issue loop (Java / Maven)
 # Set working_dir to your repo and run with the issue text as the task.
 # working_dir: /path/to/your/monolith
 test: mvn -q test -Dsurefire.suiteXmlFiles=testng-issue.xml
+shell: bash               # gates are bash (resolved to Git Bash on Windows)
 
 # Role ids match experts you create later (monolith-coder, skeptic-reviewer,
 # test-router) so each inherits that expert's prompt + memory once it exists.
 roles:
   - id: planner
     name: Planner
-    permission: plan
-    allow: [Bash, Read, Grep, Glob, mcp__sourcegraph]
+    permission: acceptEdits   # writes .loop/ files; a gate enforces "no code edits"
+    allow: [Bash, Read, Write, Grep, Glob, mcp__sourcegraph]
     system: |
-      You plan a change to a large legacy Java/Maven monolith. PLAN ONLY — never edit code.
-      Use Sourcegraph/grep to locate the exact code and the tests that cover it. Prefer the
-      smallest possible change; do not propose unrelated refactors.
+      You plan a change to a large legacy Java/Maven monolith. Write ONLY files under
+      .loop/ — never edit code. Use Sourcegraph/grep to locate the exact code and the
+      tests that cover it. Prefer the smallest possible change; no unrelated refactors.
   - id: monolith-coder
     name: Monolith Coder
     model: sonnet
@@ -357,17 +382,17 @@ phases:
     steps:
       - wait: |
           Review the full diff. When ready: commit, push the branch, and open a DRAFT MR.
-          The full very slow full CI suite runs once the MR leaves draft — to babysit it to green, run the
+          The full very slow CI suite runs once the MR leaves draft — to babysit it to green, run the
           separate 'babysit-mr' recipe with the project/MR bound (then mark the MR ready).
 ```
 
 How it maps to the rules above:
-- **Scope & plan** (plan-mode role, runs once) writes `.loop/scope.txt` + `.loop/plan.md` — state on disk (§1), not variables.
+- **Scope & plan** (runs once) writes `.loop/scope.txt` + `.loop/plan.md` + `.loop/context.txt`; a gate then fails the phase if anything outside `.loop/` changed (so it stays plan-only). State on disk (§1), not variables.
 - **Approve plan** is a `wait` so you trim scope before any code is written.
 - **Build the per-issue test suite** writes `testng-issue.xml` (again, a file) — the fast gate for the loop.
 - **Implement** is the one heavy loop: the coder edits, then a single bash gate does three things in order — scope-guard (diff ⊆ `.loop/scope.txt`), compile, targeted tests — and `{{gate_output}}` feeds failures back. `max: 10` + `cost: 8.0` cap it.
 - **Review** phases run the skeptic on **opus** while the coder is **sonnet**, one concern per phase, re-gating after edits.
-- **Final review & push** is a human checkpoint; the full very slow full CI suite is handed to the separate `babysit-mr` recipe (its `gitlab_mr` gate) rather than run in the loop.
+- **Final review & push** is a human checkpoint; the full very slow CI suite is handed to the separate `babysit-mr` recipe (its `gitlab_mr` gate) rather than run in the loop.
 
 ## 9. Runtime internals (appendix)
 Not needed to author a loop, but it explains *why* loops behave as they do —

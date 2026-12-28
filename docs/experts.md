@@ -23,15 +23,14 @@ will match no role — so always set `id`.
 - `name` (required) — display name; also shown to the agent as `# Expert: <name>`.
 - `domain` (optional) — free-form category label (e.g. `java-monolith`); organizational only.
 - `system_prompt` (optional) — the persona/instructions injected for matching steps.
-- `model` (optional) — stored, but see the caveat below.
-- `permission_mode` (default `acceptEdits`) — `default|acceptEdits|plan|bypassPermissions`; stored, see caveat.
+- `model` (optional) — used when a matching recipe role doesn't set its own.
+- `permission_mode` (default `acceptEdits`) — `default|acceptEdits|plan|bypassPermissions`; used when the role omits `permission`.
 - `created_at` — set automatically.
 
-**Caveat — model & permission at run time.** During a recipe run the CLI's model
-and permission-mode come from the **recipe role**, not the expert; the expert
-contributes only its `system_prompt` + memory. So to change the model or
-permission, set them on the recipe **role**. The expert's own `model` /
-`permission_mode` are stored metadata, not applied by the run.
+**How model & permission apply.** At run time a recipe role inherits the expert's
+`model` and `permission` for whichever it does not set itself; a value on the role
+always wins. So set the common default on the expert and override per-recipe on the
+role. (The role still governs everything else — allow-list, system prompt, etc.)
 
 ## Memory (knowledge)
 Experts accumulate small tagged notes, retrieved and injected at run time. An
@@ -77,7 +76,7 @@ no app UI needed.
 - `experts_delete` — `id`. (Memory rows are left behind, reusable if it returns.)
 - `knowledge_add` — add one memory entry. Args: `title` (required), `body`
   (required), `expert` (attach to that expert) **or** `project` (default
-  `default`), `kind` (`convention|fix|pitfall|pref`), `tags` (comma-separated).
+  `default`), `kind` (`convention|fix|pitfall|pref`), `tags` (comma-separated), `weight` (number, default 1.0 — raise to pin a must-apply rule).
 - `knowledge_list` — list entries for an `expert` or `project`.
 
 ### Worked example — create the advanced recipe's experts via MCP
@@ -140,5 +139,5 @@ knowledge_list { "expert": "monolith-coder" }
   on the non-negotiables (keyword-overlap retrieval, no embeddings).
 - Never put secrets/tokens in memory — it is plain text in the DB and is injected
   into prompts.
-- To change the model or permission an expert's steps run under, set it on the
-  recipe **role**, not the expert.
+- Model and permission: set the common default on the expert; a recipe role
+  overrides either by setting it explicitly.
