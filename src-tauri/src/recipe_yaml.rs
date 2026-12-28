@@ -5,6 +5,8 @@
 //! to `max`); a plain phase runs its steps once. Steps are prompt-first — an
 //! agent step is just `{ role, prompt }`; a gate is `{ gate: <command> }`.
 
+use std::collections::BTreeMap;
+
 use serde::Deserialize;
 
 use crate::model::{
@@ -21,6 +23,9 @@ struct RecipeYaml {
     model: Option<String>,
     #[serde(default)]
     test: Option<String>,
+    /// Default shell for command gates that don't set their own (#10).
+    #[serde(default)]
+    shell: Option<String>,
     #[serde(default)]
     roles: Vec<RoleYaml>,
     #[serde(default)]
@@ -36,6 +41,9 @@ struct RoleYaml {
     system: Option<String>,
     #[serde(default)]
     model: Option<String>,
+    /// Reasoning effort passed to `claude --effort` (low/medium/high).
+    #[serde(default)]
+    effort: Option<String>,
     #[serde(default)]
     permission: Option<String>,
     /// Tools this role may use without prompting (e.g. `Bash`, `mcp__gitlab`).
@@ -43,6 +51,22 @@ struct RoleYaml {
     /// permission prompt. MCP servers themselves come from your Claude settings.
     #[serde(default)]
     allow: Vec<String>,
+    /// Tools this role may NOT use, even if otherwise allowed (e.g. keep a role
+    /// with `Bash` from `git push`).
+    #[serde(default)]
+    disallow: Vec<String>,
+}
+
+/// Map a shell name to a `ShellKind` (none = leave to the per-OS default).
+fn parse_shell(s: Option<&str>) -> Option<ShellKind> {
+    match s.map(|x| x.trim().to_lowercase()).as_deref() {
+        Some("bash") => Some(ShellKind::Bash),
+        Some("sh") => Some(ShellKind::Sh),
+        Some("cmd") => Some(ShellKind::Cmd),
+        Some("powershell") | Some("pwsh") => Some(ShellKind::PowerShell),
+        Some("auto") => Some(ShellKind::Auto),
+        _ => None,
+    }
 }
 
 #[derive(Deserialize)]
@@ -84,10 +108,18 @@ enum StepYaml {
         #[serde(default)]
         require_threads: Option<bool>,
         #[serde(default)]
+        manual_ok: Option<bool>,
+        #[serde(default)]
         name: Option<String>,
     },
     Gate {
         gate: String,
+        #[serde(default)]
+        shell: Option<String>,
+        #[serde(default)]
+        cwd: Option<String>,
+        #[serde(default)]
+        env: BTreeMap<String, String>,
         #[serde(default)]
         name: Option<String>,
     },
@@ -99,6 +131,10 @@ enum StepYaml {
     Agent {
         role: String,
         prompt: String,
+        #[serde(default)]
+        cwd: Option<String>,
+        #[serde(default)]
+        add_dirs: Vec<String>,
         #[serde(default)]
         name: Option<String>,
     },
@@ -149,13 +185,15 @@ pub fn parse(yaml: &str) -> Result<PipelineDefinition, String> {
                 name: ry.name.clone().unwrap_or_else(|| ry.id.clone()),
                 system_prompt: ry.system.clone(),
                 model: ry.model.clone(),
-                effort: None,
+                effort: ry.effort.clone(),
                 allowed_tools: ry.allow.clone(),
-                disallowed_tools: vec![],
+                disallowed_tools: ry.disallow.clone(),
                 permission_mode: permission(ry.permission.as_deref()),
             })
             .collect()
     };
+
+    let default_shell = parse_shell(r.shell.as_deref()).unwrap_or(ShellKind::Auto);
 
     let mut steps = Vec::new();
     for (pi, phase) in r.phases.iter().enumerate() {
@@ -164,14 +202,14 @@ pub fn parse(yaml: &str) -> Result<PipelineDefinition, String> {
         for (si, st) in phase.steps.iter().enumerate() {
             let id = format!("p{pi}s{si}");
             match st {
-                StepYaml::Agent { role, prompt, name } => children.push(Step {
+                StepYaml::Agent { role, prompt, cwd, add_dirs, name } => children.push(Step {
                     id,
                     name: name.clone().unwrap_or_else(|| format!("{role} step")),
                     kind: StepKind::Agent(AgentStep {
                         role_id: role.clone(),
                         prompt: prompt.clone(),
-                        cwd: None,
-                        add_dirs: vec![],
+                        cwd: cwd.clone(),
+                        add_dirs: add_dirs.clone(),
                     }),
                 }),
                 StepYaml::Wait { wait, name } => children.push(Step {
@@ -181,7 +219,7 @@ pub fn parse(yaml: &str) -> Result<PipelineDefinition, String> {
                         message: Some(wait.clone()),
                     }),
                 }),
-                StepYaml::MrGate { gitlab_mr, mr, poll, timeout, require_threads, name } => {
+                StepYaml::MrGate { gitlab_mr, mr, poll, timeout, require_threads, manual_ok, name } => {
                     last_gate = Some(id.clone());
                     children.push(Step {
                         id,
@@ -193,11 +231,12 @@ pub fn parse(yaml: &str) -> Result<PipelineDefinition, String> {
                                 poll_secs: poll.unwrap_or(15),
                                 timeout_secs: timeout.unwrap_or(1800),
                                 require_threads_resolved: require_threads.unwrap_or(true),
+                                manual_ok: manual_ok.unwrap_or(false),
                             }),
                         }),
                     });
                 }
-                StepYaml::Gate { gate, name } => {
+                StepYaml::Gate { gate, shell, cwd, env, name } => {
                     let cmd = if gate.trim().is_empty() || gate.trim() == "tests" {
                         test.clone()
                     } else {
@@ -210,9 +249,9 @@ pub fn parse(yaml: &str) -> Result<PipelineDefinition, String> {
                         kind: StepKind::Gate(GateStep {
                             source: GateSource::Command(CommandStep {
                                 command: cmd,
-                                shell: ShellKind::Auto,
-                                cwd: None,
-                                env: Default::default(),
+                                shell: parse_shell(shell.as_deref()).unwrap_or_else(|| default_shell.clone()),
+                                cwd: cwd.clone(),
+                                env: env.clone(),
                                 success: SuccessCriteria::ExitZero,
                             }),
                         }),
@@ -349,6 +388,44 @@ phases:
         assert_eq!(l.termination.cost_budget_usd, Some(8.0));
         assert_eq!(l.termination.token_budget, Some(500000));
         assert_eq!(l.termination.time_budget_secs, Some(1800));
+    }
+
+    #[test]
+    fn maps_extended_role_and_gate_fields() {
+        let yaml = r#"
+name: Ext
+shell: bash
+roles:
+  - id: coder
+    effort: high
+    allow: [Bash]
+    disallow: [Bash(git push:*)]
+phases:
+  - name: Go
+    steps:
+      - role: coder
+        prompt: do {{task}}
+        add_dirs: [/tmp/out]
+      - gate: echo hi
+        shell: bash
+      - gitlab_mr: g/r
+        mr: "5"
+        manual_ok: true
+"#;
+        let def = parse(yaml).unwrap();
+        let role = &def.roles[0];
+        assert_eq!(role.effort.as_deref(), Some("high"));
+        assert_eq!(role.disallowed_tools, vec!["Bash(git push:*)"]);
+        let StepKind::Loop(go) = &def.steps[0].kind else { panic!() };
+        // agent add_dirs
+        let StepKind::Agent(a) = &go.steps[0].kind else { panic!() };
+        assert_eq!(a.add_dirs, vec!["/tmp/out"]);
+        // gate inherits recipe default shell = bash
+        let StepKind::Gate(GateStep { source: GateSource::Command(c) }) = &go.steps[1].kind else { panic!() };
+        assert_eq!(c.shell, ShellKind::Bash);
+        // mr gate manual_ok
+        let StepKind::Gate(GateStep { source: GateSource::GitlabMr(m) }) = &go.steps[2].kind else { panic!() };
+        assert!(m.manual_ok);
     }
 
     #[test]

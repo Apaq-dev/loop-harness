@@ -247,6 +247,9 @@ pub async fn run_agent(
         c.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        // (#25) No console window per agent step on Windows.
+        #[cfg(windows)]
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         c.spawn()?
     };
 

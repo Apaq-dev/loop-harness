@@ -395,6 +395,9 @@ async fn run_turn(
         c.args(&args).current_dir(&cwd);
         c.env_remove("ANTHROPIC_API_KEY");
         c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        // (#25) No console window per chat turn on Windows.
+        #[cfg(windows)]
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         c.spawn().map_err(|e| e.to_string())?
     };
     if let Some(mut stdin) = child.stdin.take() {

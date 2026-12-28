@@ -297,6 +297,7 @@ async fn exec_step(
                     m.poll_secs,
                     m.timeout_secs,
                     m.require_threads_resolved,
+                    m.manual_ok,
                     ctx.cancel,
                     &log_path,
                 )

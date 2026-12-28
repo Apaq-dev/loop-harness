@@ -237,6 +237,7 @@ pub(crate) async fn poll_mr_gate(
     poll_secs: u64,
     timeout_secs: u64,
     require_threads_resolved: bool,
+    manual_ok: bool,
     cancel: &std::sync::atomic::AtomicBool,
     log_path: &std::path::Path,
 ) -> Result<(bool, String), String> {
@@ -286,8 +287,9 @@ pub(crate) async fn poll_mr_gate(
     }
 
     let status = last.ok_or("MR gate: no status fetched")?;
-    let passed = status.pipeline_status == "success"
-        && (!require_threads_resolved || status.unresolved_threads == 0);
+    let ci_ok = status.pipeline_status == "success"
+        || (manual_ok && matches!(status.pipeline_status.as_str(), "manual" | "blocked"));
+    let passed = ci_ok && (!require_threads_resolved || status.unresolved_threads == 0);
     let summary = format!(
         "GitLab MR !{mr_iid} on '{}': pipeline {}, {} unresolved thread(s). {}",
         status.source_branch,

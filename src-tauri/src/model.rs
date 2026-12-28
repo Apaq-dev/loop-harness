@@ -191,6 +191,10 @@ pub struct MrGate {
     /// Also require all resolvable review threads to be resolved.
     #[serde(default = "default_true")]
     pub require_threads_resolved: bool,
+    /// Pass when the pipeline is `manual`/`blocked` (every automatic job
+    /// succeeded, only an optional manual job remains) instead of failing. (#14)
+    #[serde(default)]
+    pub manual_ok: bool,
 }
 
 fn default_poll_secs() -> u64 {

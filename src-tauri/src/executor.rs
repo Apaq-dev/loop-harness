@@ -35,20 +35,37 @@ pub struct CommandOutcome {
     pub captured: String,
 }
 
+/// Locate a usable `bash`. On Windows, prefer Git Bash over `PATH` — bare `bash`
+/// there usually resolves to WSL's bash, a different OS with different tools. (#10)
+fn bash_program() -> String {
+    #[cfg(windows)]
+    {
+        for key in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] {
+            if let Ok(pf) = std::env::var(key) {
+                let p = std::path::Path::new(&pf).join("Git").join("bin").join("bash.exe");
+                if p.exists() {
+                    return p.to_string_lossy().into_owned();
+                }
+            }
+        }
+    }
+    "bash".to_string()
+}
+
 /// Resolve the shell invocation for the current OS / explicit override.
-fn shell_invocation(shell: &ShellKind) -> (&'static str, &'static str) {
+fn shell_invocation(shell: &ShellKind) -> (String, &'static str) {
     match shell {
         ShellKind::Auto => {
             if cfg!(windows) {
-                ("cmd", "/C")
+                ("cmd".into(), "/C")
             } else {
-                ("sh", "-c")
+                ("sh".into(), "-c")
             }
         }
-        ShellKind::Sh => ("sh", "-c"),
-        ShellKind::Bash => ("bash", "-c"),
-        ShellKind::Cmd => ("cmd", "/C"),
-        ShellKind::PowerShell => ("powershell", "-Command"),
+        ShellKind::Sh => ("sh".into(), "-c"),
+        ShellKind::Bash => (bash_program(), "-c"),
+        ShellKind::Cmd => ("cmd".into(), "/C"),
+        ShellKind::PowerShell => ("powershell".into(), "-Command"),
     }
 }
 
@@ -85,12 +102,15 @@ async fn stream_and_capture(
     let cwd = resolve_cwd(step, default_cwd);
 
     let mut child = {
-        let mut c = TokioCommand::new(program);
+        let mut c = TokioCommand::new(&program);
         c.arg(flag).arg(&step.command).current_dir(&cwd);
         for (k, v) in &step.env {
             c.env(k, v);
         }
         c.stdout(Stdio::piped()).stderr(Stdio::piped());
+        // (#25) Don't pop a console window for each gate on Windows.
+        #[cfg(windows)]
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         c.spawn()?
     };
 

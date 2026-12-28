@@ -6,7 +6,15 @@ use std::path::Path;
 use std::process::Command;
 
 fn git(dir: &Path, args: &[&str]) -> Option<std::process::Output> {
-    Command::new("git").arg("-C").arg(dir).args(args).output().ok()
+    let mut c = Command::new("git");
+    c.arg("-C").arg(dir).args(args);
+    // (#25) Don't flash a console window per git call on Windows.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    c.output().ok()
 }
 
 pub fn is_repo(dir: &Path) -> bool {
@@ -69,14 +77,18 @@ pub fn capture(dir: &Path, base: Option<&str>) -> String {
 /// Create a new worktree at `path` on a fresh `branch` off HEAD, isolating a
 /// session's edits from the main checkout and other concurrent sessions.
 pub fn create_worktree(repo: &Path, path: &Path, branch: &str) -> Result<(), String> {
-    let out = Command::new("git")
-        .arg("-C")
+    let mut c = Command::new("git");
+    c.arg("-C")
         .arg(repo)
         .args(["worktree", "add", "-b", branch])
         .arg(path)
-        .arg("HEAD")
-        .output()
-        .map_err(|e| e.to_string())?;
+        .arg("HEAD");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let out = c.output().map_err(|e| e.to_string())?;
     if out.status.success() {
         Ok(())
     } else {
