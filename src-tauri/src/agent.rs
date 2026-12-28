@@ -218,32 +218,41 @@ fn mcp_init_summary(v: &Value) -> Option<String> {
     }
 }
 
+/// Given the `system/init` event, return the first `mcp_required` server that is
+/// missing or in a dead status (`failed`/`needs-auth`), if any. `pending` and
+/// `connected` pass (stdio servers start async). (#28)
+fn mcp_required_unmet(v: &Value, required: &[String]) -> Option<String> {
+    if v.get("type")?.as_str()? != "system" {
+        return None;
+    }
+    if v.get("subtype").and_then(Value::as_str) != Some("init") {
+        return None;
+    }
+    let servers = v.get("mcp_servers")?.as_array()?;
+    let status = |name: &str| {
+        servers
+            .iter()
+            .find(|s| s.get("name").and_then(Value::as_str) == Some(name))
+            .and_then(|s| s.get("status").and_then(Value::as_str))
+    };
+    for r in required {
+        match status(r) {
+            None => return Some(format!("{r} (not loaded)")),
+            Some(st) if st == "failed" || st == "needs-auth" => return Some(format!("{r} ({st})")),
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Build a filtered MCP config for a role that declares `mcp:`. Resolves server
 /// definitions from the user's `~/.claude.json` and the worktree's `.mcp.json`,
 /// keeps only the named ones, and writes `{"mcpServers": {...}}` to the app's
 /// private data dir (never the worktree — an agent could read/commit it). Returns
 /// the path to delete after the step. Best-effort. (#28)
 fn write_mcp_config(app: &AppHandle, worktree: &Path, names: &[String]) -> Option<std::path::PathBuf> {
-    use serde_json::{Map, Value};
-    let read_servers = |path: std::path::PathBuf| -> Map<String, Value> {
-        std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .and_then(|v| v.get("mcpServers").and_then(|m| m.as_object()).cloned())
-            .unwrap_or_default()
-    };
-    let mut avail = Map::new();
-    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
-        for (k, v) in read_servers(Path::new(&home).join(".claude.json")) {
-            avail.insert(k, v);
-        }
-    }
-    // Project servers override user ones on a name collision.
-    for (k, v) in read_servers(worktree.join(".mcp.json")) {
-        avail.insert(k, v);
-    }
-
-    let mut picked = Map::new();
+    let avail = available_mcp_servers(Some(worktree));
+    let mut picked = serde_json::Map::new();
     for n in names {
         if let Some(def) = avail.get(n) {
             picked.insert(n.clone(), def.clone());
@@ -256,6 +265,44 @@ fn write_mcp_config(app: &AppHandle, worktree: &Path, names: &[String]) -> Optio
     let path = dir.join(format!("{}.json", uuid::Uuid::new_v4()));
     std::fs::write(&path, serde_json::to_vec(&content).ok()?).ok()?;
     Some(path)
+}
+
+/// All MCP server definitions resolvable for a run, keyed by name. Reads the
+/// user's `~/.claude.json` — both the top-level `mcpServers` and every
+/// `projects.<path>.mcpServers` (where Claude Code actually stores most) — plus
+/// the worktree's `.mcp.json` (which overrides on a name collision). (#28)
+pub(crate) fn available_mcp_servers(worktree: Option<&Path>) -> serde_json::Map<String, Value> {
+    let servers_of = |v: &Value| -> Option<serde_json::Map<String, Value>> {
+        v.get("mcpServers").and_then(|m| m.as_object()).cloned()
+    };
+    let mut avail = serde_json::Map::new();
+    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
+        if let Some(j) = std::fs::read_to_string(Path::new(&home).join(".claude.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        {
+            if let Some(m) = servers_of(&j) {
+                avail.extend(m);
+            }
+            if let Some(projs) = j.get("projects").and_then(|p| p.as_object()) {
+                for p in projs.values() {
+                    if let Some(m) = servers_of(p) {
+                        avail.extend(m);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(wt) = worktree {
+        if let Some(m) = std::fs::read_to_string(wt.join(".mcp.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|j| servers_of(&j))
+        {
+            avail.extend(m);
+        }
+    }
+    avail
 }
 
 /// `true` if this event is the terminal `result` and reports an error.
@@ -358,6 +405,7 @@ pub async fn run_agent(
     let mut err = BufReader::new(child.stderr.take().unwrap()).lines();
     let (mut out_done, mut err_done) = (false, false);
     let mut is_error = false;
+    let mut required_unmet = false;
     let mut cost_usd = 0.0;
     let mut tokens = 0u64;
 
@@ -382,6 +430,17 @@ pub async fn run_agent(
                             let _ = log_file.write_all(line.as_bytes()).await;
                             let _ = log_file.write_all(b"\n").await;
                             emit_line("agent", &line);
+                            // (#28) Abort the step at startup if a required server is unavailable.
+                            if let Some(req) = role.mcp_required.as_ref() {
+                                if let Some(bad) = mcp_required_unmet(&v, req) {
+                                    let line = format!("[mcp] required server not available: {bad} — aborting step");
+                                    let _ = log_file.write_all(line.as_bytes()).await;
+                                    let _ = log_file.write_all(b"\n").await;
+                                    emit_line("stderr", &line);
+                                    required_unmet = true;
+                                    let _ = child.start_kill();
+                                }
+                            }
                         }
                         if let Some(err_flag) = result_is_error(&v) {
                             is_error = err_flag;
@@ -425,7 +484,7 @@ pub async fn run_agent(
         let _ = std::fs::remove_file(p);
     }
     let exit_code = status.code();
-    let passed = exit_code == Some(0) && !is_error;
+    let passed = exit_code == Some(0) && !is_error && !required_unmet;
 
     Ok(AgentOutcome {
         passed,
@@ -452,6 +511,7 @@ mod tests {
             disallowed_tools: vec![],
             permission_mode: Some(PermissionMode::AcceptEdits),
             mcp: None,
+            mcp_required: None,
         }
     }
 

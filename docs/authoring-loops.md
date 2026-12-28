@@ -139,7 +139,7 @@ phases: [ ... ]
   use. Omit = inherit your full Claude config (default); `[]` = none; a list
   (e.g. `[gitlab]`) starts only those in strict mode, cutting memory/startup/
   context. (`allow:` only gates permissions — servers start regardless; and
-  claude.ai connectors can't be passed this way.) The step log shows what loaded.
+  claude.ai connectors can't be passed this way.) The step log shows what loaded. `mcp_required: [x]` aborts the step at startup if server x isn't connected. Call the `mcp_servers_list` MCP tool to see the exact names you can use.
 - Agent steps: `cwd`, `add_dirs`. Command gates: `shell`, `cwd`, `env`.
 - `gitlab_mr` gate: `manual_ok: true` passes a pipeline blocked only on manual jobs.
 

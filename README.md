@@ -162,6 +162,7 @@ Then, from Claude Code, you can drive the harness. Tools:
   `sessions_continue`, `sessions_stop`, `sessions_resume`
 - **Experts:** `experts_list`, `experts_save`, `experts_delete`
 - **Knowledge:** `knowledge_add`, `knowledge_list` (seed/grow an expert's or project's memory)
+- **MCP:** `mcp_servers_list` (the server names a role's `mcp:` can select)
 
 Full expert + memory model and a worked "create the experts via MCP" example:
 [`docs/experts.md`](docs/experts.md) (scaffolded into your recipes folder as `EXPERTS.md`).

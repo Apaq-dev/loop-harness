@@ -24,6 +24,9 @@ pub struct Expert {
     pub model: Option<String>,
     #[serde(default = "default_permission")]
     pub permission_mode: String,
+    /// Default MCP servers a matching role inherits when it omits `mcp:`. (#28)
+    #[serde(default)]
+    pub mcp: Option<Vec<String>>,
     #[serde(default)]
     pub created_at: String,
 }
@@ -39,10 +42,11 @@ pub fn memory_key(expert_id: &str) -> String {
 
 /// The `model` + `permission` a matching expert contributes as defaults to a
 /// recipe role that leaves them unset. (#20)
+#[allow(clippy::type_complexity)]
 pub(crate) fn role_defaults(
     conn: &Connection,
     role_id: &str,
-) -> Option<(Option<String>, Option<crate::model::PermissionMode>)> {
+) -> Option<(Option<String>, Option<crate::model::PermissionMode>, Option<Vec<String>>)> {
     use crate::model::PermissionMode;
     let expert = conn
         .query_row(
@@ -59,7 +63,7 @@ pub(crate) fn role_defaults(
         _ => None,
     };
     let model = expert.model.clone().filter(|m| !m.trim().is_empty());
-    Some((model, perm))
+    Some((model, perm, expert.mcp.clone()))
 }
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Expert> {
@@ -70,11 +74,14 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Expert> {
         system_prompt: r.get(3)?,
         model: r.get(4)?,
         permission_mode: r.get(5)?,
-        created_at: r.get(6)?,
+        mcp: r
+            .get::<_, Option<String>>(6)?
+            .and_then(|s| serde_json::from_str(&s).ok()),
+        created_at: r.get(7)?,
     })
 }
 
-const COLS: &str = "id, name, domain, system_prompt, model, permission_mode, created_at";
+const COLS: &str = "id, name, domain, system_prompt, model, permission_mode, mcp_json, created_at";
 
 /// Build the injectable context for an agent step whose role matches an expert:
 /// the expert's system prompt followed by its most relevant memory.
@@ -130,13 +137,17 @@ pub fn save_expert(state: tauri::State<'_, Db>, expert: Expert) -> Result<Expert
     } else {
         expert.created_at.clone()
     };
+    let mcp_json = expert
+        .mcp
+        .as_ref()
+        .and_then(|m| serde_json::to_string(m).ok());
     conn.execute(
-        "INSERT INTO experts (id, name, domain, system_prompt, model, permission_mode, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+        "INSERT INTO experts (id, name, domain, system_prompt, model, permission_mode, mcp_json, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
          ON CONFLICT(id) DO UPDATE SET
             name = excluded.name, domain = excluded.domain,
             system_prompt = excluded.system_prompt, model = excluded.model,
-            permission_mode = excluded.permission_mode",
+            permission_mode = excluded.permission_mode, mcp_json = excluded.mcp_json",
         params![
             id,
             expert.name,
@@ -144,6 +155,7 @@ pub fn save_expert(state: tauri::State<'_, Db>, expert: Expert) -> Result<Expert
             expert.system_prompt,
             expert.model,
             expert.permission_mode,
+            mcp_json,
             created_at
         ],
     )

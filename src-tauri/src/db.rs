@@ -168,6 +168,10 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE sessions ADD COLUMN resume_state_json TEXT;
     "#,
+    // v10: experts can declare default MCP servers (JSON array of names). (#28)
+    r#"
+    ALTER TABLE experts ADD COLUMN mcp_json TEXT;
+    "#,
 ];
 
 /// Open the database, enable foreign keys, and apply any pending migrations.

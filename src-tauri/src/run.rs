@@ -805,12 +805,15 @@ async fn drive(
     // left them unset (so expert model/permission are actually applied).
     with_conn(&app, |c| {
         for role in &mut def.roles {
-            if let Some((model, perm)) = crate::experts::role_defaults(c, &role.id) {
+            if let Some((model, perm, mcp)) = crate::experts::role_defaults(c, &role.id) {
                 if role.model.is_none() {
                     role.model = model;
                 }
                 if role.permission_mode.is_none() {
                     role.permission_mode = perm;
+                }
+                if role.mcp.is_none() {
+                    role.mcp = mcp;
                 }
             }
         }

@@ -292,7 +292,7 @@ phases: [ ... ]
   use. Omit = inherit your full Claude config (default); `[]` = none; a list
   (e.g. `[gitlab]`) starts only those in strict mode, cutting memory/startup/
   context. (`allow:` only gates permissions — servers start regardless; and
-  claude.ai connectors can't be passed this way.) The step log shows what loaded.
+  claude.ai connectors can't be passed this way.) The step log shows what loaded. `mcp_required: [x]` aborts the step at startup if server x isn't connected. Call the `mcp_servers_list` MCP tool to see the exact names you can use.
 - Agent steps: `cwd`, `add_dirs`. Command gates: `shell`, `cwd`, `env`.
 - `gitlab_mr` gate: `manual_ok: true` passes a pipeline blocked only on manual jobs.
 
@@ -652,6 +652,8 @@ will match no role — so always set `id`.
 - `system_prompt` (optional) — the persona/instructions injected for matching steps.
 - `model` (optional) — used when a matching recipe role doesn't set its own.
 - `permission_mode` (default `acceptEdits`) — `default|acceptEdits|plan|bypassPermissions`; used when the role omits `permission`.
+- `mcp` (optional) — default MCP server names a matching role inherits when it
+  omits `mcp:` (see the authoring reference for what `mcp:` does).
 - `created_at` — set automatically.
 
 **How model & permission apply.** At run time a recipe role inherits the expert's
@@ -699,7 +701,7 @@ no app UI needed.
 - `experts_list` — no args. List experts.
 - `experts_save` — create/update (upsert on `id`). Args: `name` (required), `id`
   (**set to the role id**), `system_prompt`, `model`, `permission`
-  (`default|acceptEdits|plan|bypassPermissions`), `domain`.
+  (`default|acceptEdits|plan|bypassPermissions`), `domain`, `mcp` (default server names a role inherits).
 - `experts_delete` — `id`. (Memory rows are left behind, reusable if it returns.)
 - `knowledge_add` — add one memory entry. Args: `title` (required), `body`
   (required), `expert` (attach to that expert) **or** `project` (default

@@ -20,6 +20,7 @@ fn role(id: &str, name: &str, system: &str, perm: PermissionMode) -> AgentRole {
         disallowed_tools: vec![],
         permission_mode: Some(perm),
         mcp: None,
+        mcp_required: None,
     }
 }
 

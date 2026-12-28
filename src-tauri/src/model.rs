@@ -61,6 +61,10 @@ pub struct AgentRole {
     /// `Some([])` = no MCP servers. Cuts memory/startup/context per step. (#28)
     #[serde(default)]
     pub mcp: Option<Vec<String>>,
+    /// MCP servers that MUST be connected: the step aborts at startup if any is
+    /// missing or failed, instead of the agent discovering it mid-run. (#28)
+    #[serde(default)]
+    pub mcp_required: Option<Vec<String>>,
     /// `None` = not set by the recipe → inherits a matching expert's permission,
     /// else the engine default (`acceptEdits`). (#20)
     #[serde(default)]
