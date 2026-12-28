@@ -885,6 +885,8 @@ async fn drive(
                 let passed = exec_loop(&ctx, l, i, loop_resume).await?;
                 // The loop is done; clear its checkpoint so later steps start clean.
                 with_conn(&app, |c| session::set_resume_state(c, &session_id, None))?;
+                // (#7) Remove loop scratch that recipes write (e.g. the scope guard).
+                let _ = std::fs::remove_file(default_cwd.join(".loop").join("_changed.txt"));
                 with_conn(&app, |c| {
                     session::finish_step_run(c, &step_run_id, &pass_fail(passed), None, None, 0.0, 0)
                 })?;

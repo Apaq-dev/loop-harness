@@ -106,7 +106,7 @@ export function SessionsView() {
       <main className="main">
         {error && <p className="err">{error}</p>}
         {detail ? (
-          <SessionDetailView detail={detail} />
+          <SessionDetailView detail={detail} onChanged={() => openSession(detail.id)} />
         ) : (
           <div className="placeholder">
             <p>Select a session to inspect its steps and logs.</p>
@@ -128,16 +128,36 @@ function findStep(steps: StepT[], id: string): StepT | null {
   return null;
 }
 
-export function SessionDetailView({ detail }: { detail: SessionDetail }) {
+export function SessionDetailView({ detail, onChanged }: { detail: SessionDetail; onChanged?: () => void }) {
   const [selected, setSelected] = useState<string | null>(null);
+  const [pruneMsg, setPruneMsg] = useState<string | null>(null);
   const step = selected ? findStep(detail.snapshot.steps, selected) : null;
   const stepRuns = step ? detail.step_runs.filter((r) => r.name === step.name) : [];
+  const terminal = detail.status !== "running" && detail.status !== "waiting";
+
+  async function prune() {
+    setPruneMsg(null);
+    try {
+      const n = await api.pruneSession(detail.id);
+      setPruneMsg(`pruned ${n} step log${n === 1 ? "" : "s"}`);
+      onChanged?.();
+    } catch (e) {
+      setPruneMsg(String(e));
+    }
+  }
 
   return (
     <div>
       <div className="toolbar">
         <h1 style={{ margin: 0 }}>{detail.name}</h1>
         <span className={`chip chip-${detail.status}`}>{detail.status}</span>
+        <span className="spacer" />
+        {pruneMsg && <span className="muted" style={{ fontSize: 11 }}>{pruneMsg}</span>}
+        {terminal && (
+          <button className="newbtn" title="delete intermediate-iteration step logs, keep the final result" onClick={prune}>
+            Prune logs
+          </button>
+        )}
       </div>
       <p className="muted">
         started {when(detail.started_at)} · {detail.ended_at ? `ended ${when(detail.ended_at)}` : "running"}

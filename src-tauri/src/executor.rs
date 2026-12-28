@@ -123,6 +123,12 @@ async fn stream_and_capture(
     let mut err = BufReader::new(child.stderr.take().unwrap()).lines();
     let mut captured = String::new();
     let (mut out_done, mut err_done) = (false, false);
+    // (#7) Cap the on-disk log so a chatty command (e.g. a full test suite) can't
+    // grow it without bound. The live UI already tails; `captured` stays full for
+    // success criteria + loop feedback.
+    const MAX_LOG_BYTES: usize = 2_000_000;
+    let mut log_bytes = 0usize;
+    let mut log_capped = false;
 
     while !(out_done && err_done) {
         let (stream, maybe_line) = tokio::select! {
@@ -133,8 +139,16 @@ async fn stream_and_capture(
             Some(line) => {
                 captured.push_str(&line);
                 captured.push('\n');
-                let _ = log_file.write_all(line.as_bytes()).await;
-                let _ = log_file.write_all(b"\n").await;
+                if !log_capped {
+                    if log_bytes > MAX_LOG_BYTES {
+                        let _ = log_file.write_all(b"\n[log truncated]\n").await;
+                        log_capped = true;
+                    } else {
+                        let _ = log_file.write_all(line.as_bytes()).await;
+                        let _ = log_file.write_all(b"\n").await;
+                        log_bytes += line.len() + 1;
+                    }
+                }
                 on_line(stream, &line);
             }
             None => {

@@ -571,6 +571,52 @@ pub fn delete_session(
     Ok(())
 }
 
+/// Prune a finished session's intermediate step runs: for each step, keep only
+/// the latest iteration (the one that passed / was last), deleting older
+/// iterations' rows + their on-disk logs. Artifacts (incl. the diff) are kept by
+/// detaching them from pruned rows first. Returns how many step runs were pruned.
+/// Refuses while the session is live. (#7)
+#[tauri::command]
+pub fn prune_session(state: tauri::State<'_, Db>, id: String) -> Result<usize, String> {
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    let (status, _) = status_and_wd(&conn, &id)?;
+    if status == "running" || status == "waiting" {
+        return Err("Stop the session before pruning it.".into());
+    }
+    let rows: Vec<(String, i64, i64, Option<String>)> = {
+        let mut stmt = conn
+            .prepare("SELECT id, step_index, iteration, log_path FROM step_runs WHERE session_id = ?1")
+            .map_err(|e| e.to_string())?;
+        let r = stmt
+            .query_map(params![id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, Option<String>>(3)?))
+            })
+            .map_err(|e| e.to_string())?;
+        r.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
+    };
+    // Highest iteration seen per step_index = the one to keep.
+    let mut max_it: std::collections::HashMap<i64, i64> = std::collections::HashMap::new();
+    for (_, idx, it, _) in &rows {
+        let e = max_it.entry(*idx).or_insert(*it);
+        if *it > *e {
+            *e = *it;
+        }
+    }
+    let mut pruned = 0usize;
+    for (srid, idx, it, log) in &rows {
+        if *it < *max_it.get(idx).unwrap_or(it) {
+            if let Some(p) = log {
+                let _ = std::fs::remove_file(p);
+            }
+            let _ = conn.execute("UPDATE artifacts SET step_run_id = NULL WHERE step_run_id = ?1", params![srid]);
+            conn.execute("DELETE FROM step_runs WHERE id = ?1", params![srid])
+                .map_err(|e| e.to_string())?;
+            pruned += 1;
+        }
+    }
+    Ok(pruned)
+}
+
 /// Remove a finished session's worktree + branch but keep the session record
 /// (its diff is already captured). Refuses while the session is live. (#3)
 #[tauri::command]

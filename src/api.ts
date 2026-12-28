@@ -58,6 +58,7 @@ export const api = {
     invoke<void>("babysit_mr", { project, mrIid, pipelineId, maxIterations, pollSecs }),
   deleteSession: (id: string) => invoke<void>("delete_session", { id }),
   cleanupWorktree: (id: string) => invoke<void>("cleanup_worktree", { id }),
+  pruneSession: (id: string) => invoke<number>("prune_session", { id }),
   openInEditor: (path: string) => invoke<void>("open_in_editor", { path }),
   createChatSession: (config: ChatConfig) =>
     invoke<string>("create_chat_session", { config }),
