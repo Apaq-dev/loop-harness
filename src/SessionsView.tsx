@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, type SessionDetail, type SessionSummary, type StatusEvent } from "./api";
+import { api, type ArtifactRecord, type SessionDetail, type SessionSummary, type StatusEvent } from "./api";
 import { SessionGraph } from "./SessionGraph";
 import { WorktreeBar } from "./WorktreeBar";
 import type { Step as StepT } from "./types";
@@ -164,13 +164,19 @@ export function SessionDetailView({ detail }: { detail: SessionDetail }) {
         </div>
       )}
 
-      {detail.artifacts.length > 0 && (
+      {detail.artifacts.filter((a) => a.kind === "diff").length > 0 && (
         <>
-          <h3>Changes & artifacts</h3>
-          {detail.artifacts.map((a) => (
-            <ArtifactRow key={a.id} id={a.id} kind={a.kind} path={a.path} workingDir={detail.working_dir} />
-          ))}
+          <h3>Changes</h3>
+          {detail.artifacts
+            .filter((a) => a.kind === "diff")
+            .map((a) => (
+              <ArtifactRow key={a.id} id={a.id} kind={a.kind} path={a.path} workingDir={detail.working_dir} />
+            ))}
         </>
+      )}
+
+      {detail.artifacts.filter((a) => a.kind !== "diff").length > 0 && (
+        <ArtifactsPanel artifacts={detail.artifacts.filter((a) => a.kind !== "diff")} />
       )}
 
       <h3>Config snapshot</h3>
@@ -230,6 +236,194 @@ function ArtifactRow({ id, kind, path, workingDir }: { id: string; kind: string;
       {open && kind === "diff" ? <DiffView text={content} workingDir={workingDir} /> : open ? <pre className="runlog">{content}</pre> : null}
     </div>
   );
+}
+
+function artifactTitle(a: ArtifactRecord): string {
+  if (a.meta_json) {
+    try {
+      const m = JSON.parse(a.meta_json);
+      if (m.title) return String(m.title);
+    } catch {
+      /* fall through */
+    }
+  }
+  return a.path.split("/").pop() || a.kind;
+}
+
+/** Tabbed panel for rich step artifacts (#29): chips select, a framed body renders
+ *  by type. Untrusted HTML/SVG/Markdown renders in a locked-down iframe. */
+function ArtifactsPanel({ artifacts }: { artifacts: ArtifactRecord[] }) {
+  const [sel, setSel] = useState<string>(artifacts[0]?.id ?? "");
+  const active = artifacts.find((a) => a.id === sel) ?? artifacts[0];
+  return (
+    <div className="artpanel">
+      <h3>Artifacts</h3>
+      <div className="arttabs">
+        {artifacts.map((a) => (
+          <button
+            key={a.id}
+            className={`arttab ${a.id === active.id ? "active" : ""}`}
+            onClick={() => setSel(a.id)}
+          >
+            <span className="badge">{a.kind}</span>
+            <span className="arttab-name">{artifactTitle(a)}</span>
+          </button>
+        ))}
+      </div>
+      {active && <ArtifactContent key={active.id} art={active} />}
+    </div>
+  );
+}
+
+function ArtifactContent({ art }: { art: ArtifactRecord }) {
+  const [state, setState] = useState<{ loading: boolean; text?: string; dataUrl?: string; err?: string }>({
+    loading: true,
+  });
+  useEffect(() => {
+    let live = true;
+    (async () => {
+      try {
+        if (art.kind === "image") {
+          const b64 = await api.readArtifactB64(art.id);
+          const ext = (art.path.split(".").pop() || "png").toLowerCase();
+          const mime = ext === "jpg" ? "jpeg" : ext === "svg" ? "svg+xml" : ext;
+          if (live) setState({ loading: false, dataUrl: `data:image/${mime};base64,${b64}` });
+        } else {
+          const text = await api.readArtifact(art.id);
+          if (live) setState({ loading: false, text });
+        }
+      } catch (e) {
+        if (live) setState({ loading: false, err: String(e) });
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [art.id, art.kind, art.path]);
+
+  if (state.loading) return <div className="artframe muted">Loading…</div>;
+  if (state.err) return <div className="artframe err">{state.err}</div>;
+
+  if (art.kind === "image" && state.dataUrl) {
+    return (
+      <div className="artframe artframe-img">
+        <img src={state.dataUrl} alt={artifactTitle(art)} />
+      </div>
+    );
+  }
+  if (art.kind === "html" || art.kind === "svg" || art.kind === "markdown") {
+    const body = state.text || "";
+    const doc =
+      art.kind === "markdown"
+        ? wrapDoc(mdToHtml(body))
+        : art.kind === "svg"
+          ? wrapDoc(`<div class="center">${body}</div>`)
+          : isFullDoc(body)
+            ? body
+            : wrapDoc(body);
+    // sandbox="" → no scripts, no same-origin: the content can't reach the app.
+    return <iframe className="artframe artframe-doc" sandbox="" srcDoc={doc} title={artifactTitle(art)} />;
+  }
+  if (art.kind === "json") {
+    let pretty = state.text || "";
+    try {
+      pretty = JSON.stringify(JSON.parse(pretty), null, 2);
+    } catch {
+      /* leave as-is */
+    }
+    return <pre className="artframe artcode">{pretty}</pre>;
+  }
+  return <pre className="artframe artcode">{state.text || "(empty)"}</pre>;
+}
+
+function isFullDoc(s: string): boolean {
+  const h = s.slice(0, 200).toLowerCase();
+  return h.includes("<!doctype") || h.includes("<html");
+}
+
+/** Wrap an HTML fragment in a clean, theme-agnostic "document" shell (a white
+ *  sheet) so Markdown/SVG/fragment reports read consistently in either theme. */
+function wrapDoc(inner: string): string {
+  return `<!doctype html><html><head><meta charset="utf-8"><style>
+    :root{color-scheme:light}
+    body{margin:0;padding:20px;background:#fff;color:#1c1c28;
+      font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;}
+    h1,h2,h3{color:#2a2a3a;margin:1.2em 0 .5em;line-height:1.25}
+    h1{font-size:1.5em}h2{font-size:1.25em}h3{font-size:1.1em}
+    code{background:#f0f0f5;padding:.1em .35em;border-radius:4px;font-size:.9em}
+    pre{background:#f6f6fb;padding:12px;border-radius:8px;overflow:auto}
+    pre code{background:none;padding:0}
+    a{color:#5b5bd6}
+    table{border-collapse:collapse;width:100%;margin:.6em 0}
+    th,td{border:1px solid #e3e3ee;padding:6px 10px;text-align:left}
+    th{background:#f6f6fb}
+    img,svg{max-width:100%}
+    .center{display:flex;justify-content:center}
+    blockquote{margin:.6em 0;padding:.2em 1em;border-left:3px solid #d7d7e6;color:#555}
+  </style></head><body>${inner}</body></html>`;
+}
+
+/** Tiny, dependency-free Markdown → HTML. Output is shown only inside the
+ *  sandboxed (no-script, no-same-origin) iframe, so raw HTML is safe to pass. */
+function mdToHtml(md: string): string {
+  const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const inline = (t: string) =>
+    esc(t)
+      .replace(/`([^`]+)`/g, "<code>$1</code>")
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/\*([^*]+)\*/g, "<em>$1</em>")
+      .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" rel="noopener">$1</a>');
+  const lines = md.replace(/\r\n/g, "\n").split("\n");
+  const out: string[] = [];
+  let i = 0;
+  let inList = false;
+  const closeList = () => {
+    if (inList) {
+      out.push("</ul>");
+      inList = false;
+    }
+  };
+  while (i < lines.length) {
+    const line = lines[i];
+    if (line.startsWith("```")) {
+      closeList();
+      const buf: string[] = [];
+      i++;
+      while (i < lines.length && !lines[i].startsWith("```")) {
+        buf.push(lines[i]);
+        i++;
+      }
+      i++;
+      out.push(`<pre><code>${esc(buf.join("\n"))}</code></pre>`);
+      continue;
+    }
+    const h = line.match(/^(#{1,4})\s+(.*)$/);
+    if (h) {
+      closeList();
+      out.push(`<h${h[1].length}>${inline(h[2])}</h${h[1].length}>`);
+      i++;
+      continue;
+    }
+    if (/^\s*[-*]\s+/.test(line)) {
+      if (!inList) {
+        out.push("<ul>");
+        inList = true;
+      }
+      out.push(`<li>${inline(line.replace(/^\s*[-*]\s+/, ""))}</li>`);
+      i++;
+      continue;
+    }
+    if (line.trim() === "") {
+      closeList();
+      i++;
+      continue;
+    }
+    closeList();
+    out.push(`<p>${inline(line)}</p>`);
+    i++;
+  }
+  closeList();
+  return out.join("\n");
 }
 
 type DiffFile = { path: string; adds: number; dels: number; lines: string[] };

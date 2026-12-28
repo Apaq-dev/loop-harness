@@ -36,6 +36,8 @@ export const api = {
     invoke<string>("read_step_log", { stepRunId }),
   readArtifact: (artifactId: string) =>
     invoke<string>("read_artifact", { artifactId }),
+  readArtifactB64: (artifactId: string) =>
+    invoke<string>("read_artifact_b64", { artifactId }),
   checkClaude: () => invoke<ClaudeStatus>("check_claude"),
   gitlabStatus: () => invoke<GitlabStatus>("gitlab_status"),
   setGitlabToken: (host: string, token: string) =>

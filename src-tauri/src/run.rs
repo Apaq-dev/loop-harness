@@ -438,6 +438,12 @@ async fn exec_step(
     })?;
     emit_step(ctx, &step_run_id, step_index, iteration, &step.name, kind, &outcome.status, exit_code);
 
+    // Pick up anything the step dropped in `.loop/artifacts/` (#29). Best-effort.
+    let _ = with_conn(ctx.app, |c| {
+        crate::artifacts::capture(c, ctx.session_id, &step_run_id, ctx.default_cwd, ctx.sessions_dir);
+        Ok(())
+    });
+
     Ok(outcome)
 }
 

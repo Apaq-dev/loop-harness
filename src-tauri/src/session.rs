@@ -176,6 +176,24 @@ pub(crate) fn finish_step_run(
     Ok(())
 }
 
+/// Insert an artifact, replacing any existing one with the same stored `path`
+/// (so re-capturing the same file keeps a single, latest row). (#29)
+pub(crate) fn upsert_artifact(
+    conn: &Connection,
+    session_id: &str,
+    step_run_id: Option<&str>,
+    kind: &str,
+    path: &str,
+    meta_json: Option<&str>,
+) -> Result<(), String> {
+    conn.execute(
+        "DELETE FROM artifacts WHERE session_id = ?1 AND path = ?2",
+        params![session_id, path],
+    )
+    .map_err(|e| e.to_string())?;
+    insert_artifact(conn, session_id, step_run_id, kind, path, meta_json)
+}
+
 pub(crate) fn insert_artifact(
     conn: &Connection,
     session_id: &str,
@@ -523,6 +541,17 @@ pub fn read_artifact(state: tauri::State<'_, Db>, artifact_id: String) -> Result
         artifact_path_of(&conn, &artifact_id)?
     };
     std::fs::read_to_string(&path).or_else(|_| Ok(String::new()))
+}
+
+/// Read a binary artifact (e.g. a PNG) as base64, for the UI to build a data URL.
+#[tauri::command]
+pub fn read_artifact_b64(state: tauri::State<'_, Db>, artifact_id: String) -> Result<String, String> {
+    let path = {
+        let conn = state.0.lock().map_err(|e| e.to_string())?;
+        artifact_path_of(&conn, &artifact_id)?
+    };
+    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+    Ok(crate::artifacts::b64(&bytes))
 }
 
 #[cfg(test)]

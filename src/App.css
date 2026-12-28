@@ -614,3 +614,37 @@ table.fleet tbody tr:hover { background: var(--panel-hover); }
 .crow { display: flex; align-items: center; gap: 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 6px 10px; background: var(--card); }
 .crow .pstat { flex-direction: column; align-items: flex-start; gap: 0; }
 .crow button { font-size: 12px; padding: 4px 9px; }
+
+/* ── Step artifacts panel (#29) ───────────────────────────────────────── */
+.artpanel { margin-top: 18px; }
+.arttabs {
+  display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px;
+  border-bottom: 1px solid var(--border); padding-bottom: 10px;
+}
+.arttab {
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 5px 10px; border-radius: var(--radius-sm);
+  border: 1px solid var(--border); background: var(--panel);
+  color: var(--text-muted); cursor: pointer; font-size: 12px; max-width: 260px;
+}
+.arttab:hover { background: var(--panel-hover); }
+.arttab.active {
+  background: var(--accent-weak); border-color: var(--accent);
+  color: var(--accent-text); font-weight: 600;
+}
+.arttab-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.artframe {
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--card); overflow: auto;
+}
+.artframe-doc {
+  width: 100%; height: 440px; display: block;
+  background: #fff; /* the sandboxed "paper" document */
+}
+.artframe-img { display: flex; justify-content: center; padding: 16px; }
+.artframe-img img { max-width: 100%; border-radius: var(--radius-sm); }
+.artcode {
+  margin: 0; padding: 14px; max-height: 440px;
+  font-family: var(--mono); font-size: 12px; line-height: 1.5; color: var(--text);
+  white-space: pre; tab-size: 2;
+}

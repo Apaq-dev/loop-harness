@@ -250,6 +250,10 @@ runs it. State lives on disk, not in memory.
   passed) with its content shown in the log. Use it when the loop can't succeed.
 - `.loop/base.txt` — written by the engine: the session's base commit, so a
   scope-guard gate can `git diff` against it (catching new + committed files too).
+- `.loop/artifacts/` — any file a step drops here is shown in the session's
+  **Artifacts** tab, rendered by type: `.md`, `.html` (sandboxed — no scripts),
+  `.svg`/`.png`/`.jpg`, `.json`, `.txt`. Use it to emit a report, table, or chart
+  (a self-contained SVG renders; interactive JS does not — it's sandboxed).
 
 When starting a session from Claude Code, `sessions_start` also takes a `vars`
 object to bind launch placeholders (e.g. `mr_iid`).

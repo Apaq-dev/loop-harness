@@ -1,4 +1,5 @@
 mod agent;
+mod artifacts;
 mod chat;
 mod companion;
 mod db;
@@ -92,6 +93,7 @@ pub fn run() {
             session::get_session,
             session::read_step_log,
             session::read_artifact,
+            session::read_artifact_b64,
             session::delete_session,
             session::open_in_editor,
             chat::create_chat_session,
