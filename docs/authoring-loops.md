@@ -240,6 +240,12 @@ steps as `{{guidance}}`:
 - wait: |
     Review the plan, then continue.
 ```
+Inside a `loop:` phase the checkpoint also offers **Approve** vs **Request
+changes**: approving lets the loop end (proceed); requesting changes makes the
+`wait` "fail" with your feedback as `{{gate_output}}`, so the phase's agent
+re-runs to revise and waits again — iterate until you approve. (An earlier step
+that writes its output to `.loop/artifacts/` shows it right there in the
+Artifacts tab for review.)
 
 ## 6. Gates, recapped
 - `gate: <command>` — passes on exit 0. Runs in the session worktree via the OS
@@ -317,20 +323,30 @@ roles:
       blast radius (other callers/tests) before you pass it.
 
 phases:
-  - name: Scope & plan
+  - name: Plan & approve
+    # Interactive loop: the planner writes the plan, you review it in the Artifacts
+    # tab, and Approve to continue or Request changes (the planner revises + waits
+    # again). Iterates until you approve.
+    loop:
+      max: 20
+      feedback: |
+        Revise the plan per this feedback, then stop and wait for review again:
+        {{gate_output}}
     steps:
       - role: planner
         prompt: |
           Issue: {{task}}
           1) Restate it as 3-5 acceptance criteria.
           2) Using Sourcegraph/grep, identify the exact files to change and the tests covering them.
-          3) Write the file list (one path per line) to .loop/scope.txt, and the plan to .loop/plan.md.
-          No code.
-
-  - name: Approve plan
-    steps:
+          3) Write the file list to .loop/scope.txt and the plan to .loop/artifacts/plan.md
+             (it shows in the session's Artifacts tab). No code.
+      - name: no code edits during planning
+        gate: |
+          changed=$(git status --porcelain | grep -v '\.loop/' || true)
+          if [ -n "$changed" ]; then echo "Planner changed files outside .loop/:"; echo "$changed"; exit 1; fi
       - wait: |
-          Review .loop/plan.md and .loop/scope.txt. Trim the file list to the true scope, then continue.
+          Review the plan in the Artifacts tab. Approve to continue, or Request changes
+          with feedback and the planner will revise it.
 
   - name: Build the per-issue test suite
     steps:
@@ -388,7 +404,7 @@ phases:
     steps:
       - role: monolith-coder
         prompt: |
-          Update docs/comments for the change. Verify the diff matches .loop/plan.md and stays in
+          Update docs/comments for the change. Verify the diff matches .loop/artifacts/plan.md and stays in
           scope. Propose a concise commit message. Do not change behavior.
 
   - name: Final review & push
@@ -400,8 +416,7 @@ phases:
 ```
 
 How it maps to the rules above:
-- **Scope & plan** (runs once) writes `.loop/scope.txt` + `.loop/plan.md` + `.loop/context.txt`; a gate then fails the phase if anything outside `.loop/` changed (so it stays plan-only). State on disk (§1), not variables.
-- **Approve plan** is a `wait` so you trim scope before any code is written.
+- **Plan & approve** is an interactive loop: the planner writes `.loop/scope.txt`, `.loop/context.txt`, and the plan to `.loop/artifacts/plan.md` (shown in the Artifacts tab); a gate keeps it plan-only; the `wait` lets you **Approve** or **Request changes** — on changes the planner revises and waits again (iterate until you approve).
 - **Build the per-issue test suite** writes `testng-issue.xml` (again, a file) — the fast gate for the loop.
 - **Implement** is the one heavy loop: the coder edits, then a single bash gate does three things in order — scope-guard (diff ⊆ `.loop/scope.txt`), compile, targeted tests — and `{{gate_output}}` feeds failures back. `max: 10` + `cost: 8.0` cap it.
 - **Review** phases run the skeptic on **opus** while the coder is **sonnet**, one concern per phase, re-gating after edits.

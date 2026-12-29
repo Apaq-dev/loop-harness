@@ -358,29 +358,43 @@ function PipelineDetail({ id, onClose }: { id: string; onClose: () => void }) {
           there using the saved config and working dir.
         </p>
       )}
-      {detail?.status === "waiting" && (
-        <div className="waitbanner">
-          <strong>Waiting for you.</strong> Review the work (edit files in the worktree if
-          you like), optionally add steering, then continue.
-          <textarea
-            value={guidance}
-            placeholder="optional guidance for the next steps ({{guidance}})"
-            onChange={(e) => setGuidance(e.target.value)}
-          />
-          <div className="row">
-            <button
-              onClick={async () => {
-                await api.continueSession(id, guidance || undefined);
-                setGuidance("");
-                load();
-              }}
-            >
-              ▶ Continue
-            </button>
-            <button onClick={() => api.stopSession(id)}>■ Stop</button>
+      {detail?.status === "waiting" && (() => {
+        const cur = detail.current_step != null ? detail.snapshot.steps[detail.current_step] : undefined;
+        // An iterating loop phase can revise: "Request changes" re-runs its agent
+        // with your feedback. A run-once checkpoint (max 1) only continues.
+        const iterating =
+          cur?.kind.type === "loop" &&
+          (cur.kind.termination?.max_iterations == null || cur.kind.termination.max_iterations > 1);
+        const go = async (approved: boolean) => {
+          await api.continueSession(id, guidance || undefined, approved);
+          setGuidance("");
+          load();
+        };
+        return (
+          <div className="waitbanner">
+            <strong>Waiting for you.</strong> Review the plan/output below — it's in the{" "}
+            <em>Artifacts</em> tab (and you can edit files in the worktree).
+            <textarea
+              value={guidance}
+              placeholder={iterating ? "feedback to revise, or steering for later steps" : "optional guidance for later steps ({{guidance}})"}
+              onChange={(e) => setGuidance(e.target.value)}
+            />
+            <div className="row">
+              <button className="btn primary" onClick={() => go(true)}>✓ Approve &amp; continue</button>
+              {iterating && (
+                <button
+                  onClick={() => go(false)}
+                  disabled={!guidance.trim()}
+                  title="re-run this phase's agent with your feedback"
+                >
+                  ↻ Request changes
+                </button>
+              )}
+              <button onClick={() => api.stopSession(id)}>■ Stop</button>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
       {detail && (detail.status === "running" || detail.status === "waiting") && (
         <LiveActivity sessionId={id} />
       )}

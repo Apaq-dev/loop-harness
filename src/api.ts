@@ -21,8 +21,12 @@ export const api = {
   scaffoldRecipes: (dir: string | null) =>
     invoke<string>("scaffold_recipes", { dir }),
   stopSession: (id: string) => invoke<void>("stop_session", { sessionId: id }),
-  continueSession: (id: string, guidance?: string) =>
-    invoke<void>("continue_session", { sessionId: id, guidance: guidance ?? null }),
+  continueSession: (id: string, guidance?: string, approved?: boolean) =>
+    invoke<void>("continue_session", {
+      sessionId: id,
+      guidance: guidance ?? null,
+      approved: approved ?? null,
+    }),
   resumeSession: (id: string) => invoke<void>("resume_session", { sessionId: id }),
   launchBatch: (
     pipelineId: string,

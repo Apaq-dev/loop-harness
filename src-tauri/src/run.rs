@@ -36,6 +36,9 @@ pub struct Cancels(pub Mutex<HashMap<String, Arc<AtomicBool>>>);
 pub struct WaitSignal {
     pub notify: tokio::sync::Notify,
     pub guidance: Mutex<Option<String>>,
+    /// `Some(false)` = the dev requested changes (revise); the wait "fails" so a
+    /// loop phase re-runs its agent with the feedback. Defaults to approve.
+    pub approved: Mutex<Option<bool>>,
 }
 
 /// Per-session wait signals (session_id -> signal while paused at a checkpoint).
@@ -49,11 +52,13 @@ pub fn continue_session(
     app: AppHandle,
     session_id: String,
     guidance: Option<String>,
+    approved: Option<bool>,
 ) -> Result<(), String> {
     let reg = app.state::<Waits>();
     let map = reg.0.lock().map_err(|e| e.to_string())?;
     if let Some(sig) = map.get(&session_id) {
         *sig.guidance.lock().map_err(|e| e.to_string())? = guidance;
+        *sig.approved.lock().map_err(|e| e.to_string())? = approved;
         sig.notify.notify_one();
     }
     Ok(())
@@ -380,6 +385,7 @@ async fn exec_step(
             let sig = Arc::new(WaitSignal {
                 notify: tokio::sync::Notify::new(),
                 guidance: Mutex::new(None),
+                approved: Mutex::new(None),
             });
             ctx.app
                 .state::<Waits>()
@@ -404,11 +410,11 @@ async fn exec_step(
 
             sig.notify.notified().await;
 
-            if let Ok(mut g) = sig.guidance.lock() {
-                if let Some(text) = g.take() {
-                    if let Ok(mut gv) = ctx.guidance.lock() {
-                        *gv = text;
-                    }
+            let guidance_text = sig.guidance.lock().ok().and_then(|mut g| g.take());
+            let approved = sig.approved.lock().ok().and_then(|a| *a).unwrap_or(true);
+            if let Some(text) = guidance_text.clone() {
+                if let Ok(mut gv) = ctx.guidance.lock() {
+                    *gv = text;
                 }
             }
             ctx.app
@@ -419,7 +425,14 @@ async fn exec_step(
                 .remove(ctx.session_id);
             with_conn(ctx.app, |c| session::set_status(c, ctx.session_id, "running"))?;
             emit_status(ctx.app, ctx.session_id, "running");
-            outcome.status = "passed".into();
+            // Approve → the wait passes (proceed). Request-changes → it "fails" with
+            // the feedback as output, so a loop phase re-runs its agent to revise. (#wait)
+            if approved {
+                outcome.status = "passed".into();
+            } else {
+                outcome.status = "failed".into();
+                outcome.captured = guidance_text.unwrap_or_else(|| "Please revise.".into());
+            }
         }
         // Containers (loop/parallel) are run by exec_loop/exec_parallel, not here.
         StepKind::Loop(_) | StepKind::Parallel(_) => outcome.status = "skipped".into(),

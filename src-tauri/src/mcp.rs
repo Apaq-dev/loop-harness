@@ -102,7 +102,7 @@ fn tool_specs() -> Value {
         { "name": "sessions_start", "description": "Start a session: run a loop on a task. Returns the session id. Pass 'vars' to bind launch placeholders (e.g. mr_iid, mr_branch, project).", "inputSchema": obj(json!({ "loop": { "type": "string" }, "task": { "type": "string" }, "vars": { "type": "object", "description": "Extra {{placeholder}} values, e.g. {\"mr_iid\":\"42\"}" } }), &["loop"]) },
         { "name": "sessions_list", "description": "List sessions (optionally filter by status).", "inputSchema": obj(json!({ "status": { "type": "string" } }), &[]) },
         { "name": "sessions_get", "description": "Get a session's progress: status, current step, blocked?, cost, and a recent log tail.", "inputSchema": obj(json!({ "id": { "type": "string" } }), &["id"]) },
-        { "name": "sessions_continue", "description": "Continue a session paused at a checkpoint, with optional guidance.", "inputSchema": obj(json!({ "id": { "type": "string" }, "guidance": { "type": "string" } }), &["id"]) },
+        { "name": "sessions_continue", "description": "Continue a session paused at a checkpoint. 'guidance' steers later steps; set approved=false to request changes (a loop phase re-runs its agent with the guidance as feedback).", "inputSchema": obj(json!({ "id": { "type": "string" }, "guidance": { "type": "string" }, "approved": { "type": "boolean" } }), &["id"]) },
         { "name": "sessions_stop", "description": "Stop a running session.", "inputSchema": obj(json!({ "id": { "type": "string" } }), &["id"]) },
         { "name": "sessions_resume", "description": "Resume an interrupted session from where it stopped.", "inputSchema": obj(json!({ "id": { "type": "string" } }), &["id"]) },
         { "name": "experts_list", "description": "List the agent experts (reusable personas; a recipe role with a matching id inherits the expert's prompt + memory).", "inputSchema": obj(json!({}), &[]) },
@@ -140,7 +140,8 @@ async fn call_tool(st: &McpState, params: Option<&Value>) -> Result<Value, Strin
         "sessions_list" => sessions_list(st, s("status")),
         "sessions_get" => sessions_get(st, &s("id").ok_or("id required")?),
         "sessions_continue" => {
-            run::continue_session(st.app.clone(), s("id").ok_or("id required")?, s("guidance"))?;
+            let approved = args.get("approved").and_then(Value::as_bool);
+            run::continue_session(st.app.clone(), s("id").ok_or("id required")?, s("guidance"), approved)?;
             Ok("Continued.".into())
         }
         "sessions_stop" => {
