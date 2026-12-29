@@ -365,6 +365,14 @@ function PipelineDetail({ id, onClose }: { id: string; onClose: () => void }) {
         const iterating =
           cur?.kind.type === "loop" &&
           (cur.kind.termination?.max_iterations == null || cur.kind.termination.max_iterations > 1);
+        // (#2) Surface the checkpoint's own message (on the wait step itself).
+        let waitMsg: string | undefined;
+        if (cur?.kind.type === "loop") {
+          const w = cur.kind.steps.find((s) => s.kind.type === "wait");
+          if (w && w.kind.type === "wait") waitMsg = w.kind.message ?? undefined;
+        } else if (cur?.kind.type === "wait") {
+          waitMsg = cur.kind.message ?? undefined;
+        }
         const go = async (approved: boolean) => {
           await api.continueSession(id, guidance || undefined, approved);
           setGuidance("");
@@ -372,8 +380,12 @@ function PipelineDetail({ id, onClose }: { id: string; onClose: () => void }) {
         };
         return (
           <div className="waitbanner">
-            <strong>Waiting for you.</strong> Review the plan/output below — it's in the{" "}
-            <em>Artifacts</em> tab (and you can edit files in the worktree).
+            <strong>Waiting for you.</strong>{" "}
+            {waitMsg ? (
+              <span style={{ whiteSpace: "pre-wrap" }}>{waitMsg}</span>
+            ) : (
+              <>Review the plan/output in the <em>Artifacts</em> tab below (and edit files in the worktree if you like).</>
+            )}
             <textarea
               value={guidance}
               placeholder={iterating ? "feedback to revise, or steering for later steps" : "optional guidance for later steps ({{guidance}})"}
@@ -381,15 +393,18 @@ function PipelineDetail({ id, onClose }: { id: string; onClose: () => void }) {
             />
             <div className="row">
               <button className="btn primary" onClick={() => go(true)}>✓ Approve &amp; continue</button>
-              {iterating && (
-                <button
-                  onClick={() => go(false)}
-                  disabled={!guidance.trim()}
-                  title="re-run this phase's agent with your feedback"
-                >
-                  ↻ Request changes
-                </button>
-              )}
+              {/* (#5) Always visible; disabled (with why) when the phase can't revise. */}
+              <button
+                onClick={() => go(false)}
+                disabled={!iterating || !guidance.trim()}
+                title={
+                  !iterating
+                    ? "this checkpoint only continues or stops — it isn't an iterating loop phase"
+                    : "re-run this phase's agent with your feedback"
+                }
+              >
+                ↻ Request changes
+              </button>
               <button onClick={() => api.stopSession(id)}>■ Stop</button>
             </div>
           </div>

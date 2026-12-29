@@ -229,6 +229,37 @@ fn feedback_prompt(template: Option<&str>, gate_output: &str) -> String {
     }
 }
 
+/// Capture the session's cumulative diff (vs. `.loop/base.txt`) and store it as
+/// the single `diff` artifact. Called at each `wait` (so you can review the
+/// changes at a checkpoint) and at run end. Best-effort. (#1)
+fn capture_session_diff(app: &AppHandle, session_id: &str, cwd: &Path, sessions_dir: &Path) {
+    if !git::is_repo(cwd) {
+        return;
+    }
+    let base = std::fs::read_to_string(cwd.join(".loop").join("base.txt"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let mut diff = git::capture(cwd, base.as_deref());
+    const MAX_DIFF: usize = 1_000_000;
+    if diff.len() > MAX_DIFF {
+        diff.truncate(MAX_DIFF);
+        diff.push_str("\n\n… diff truncated (too large to display) …\n");
+    }
+    if diff.trim().is_empty() {
+        return;
+    }
+    let _ = std::fs::create_dir_all(sessions_dir);
+    let diff_path = sessions_dir.join("session.diff");
+    if std::fs::write(&diff_path, &diff).is_ok() {
+        let meta = serde_json::json!({ "base": base }).to_string();
+        let path_str = diff_path.to_string_lossy().into_owned();
+        let _ = with_conn(app, |c| {
+            session::upsert_artifact(c, session_id, None, "diff", &path_str, Some(&meta))
+        });
+    }
+}
+
 /// Whether any budget-based termination condition has tripped.
 fn budget_exceeded(term: &Termination, elapsed_secs: u64, cost: f64, tokens: u64) -> bool {
     term.time_budget_secs.is_some_and(|s| elapsed_secs >= s)
@@ -405,6 +436,9 @@ async fn exec_step(
                     },
                 );
             }
+            // (#1) Refresh the session diff so the changes so far are visible in
+            // the Changes view while you review at the checkpoint.
+            capture_session_diff(ctx.app, ctx.session_id, ctx.default_cwd, ctx.sessions_dir);
             with_conn(ctx.app, |c| session::set_status(c, ctx.session_id, "waiting"))?;
             emit_status(ctx.app, ctx.session_id, "waiting");
 
@@ -505,6 +539,15 @@ async fn exec_loop(
                     line: format!("[loop stopped early] {}", stop.trim()),
                 },
             );
+            // (#14) Persist the reason as an artifact so it survives the run.
+            let _ = std::fs::create_dir_all(ctx.sessions_dir);
+            let p = ctx.sessions_dir.join("stop-reason.txt");
+            if std::fs::write(&p, stop.trim()).is_ok() {
+                let meta = serde_json::json!({ "title": "loop stopped early" }).to_string();
+                let _ = with_conn(ctx.app, |c| {
+                    session::upsert_artifact(c, ctx.session_id, None, "text", &p.to_string_lossy(), Some(&meta))
+                });
+            }
             return Ok(false);
         }
 
@@ -932,27 +975,9 @@ async fn drive(
         }
     }
 
-    // Capture what the session changed in the working dir (tracked + untracked).
-    if git_repo {
-        let mut diff = git::capture(&default_cwd, git_base.as_deref());
-        // Guard against pathologically large diffs hurting storage/UI perf.
-        const MAX_DIFF: usize = 1_000_000;
-        if diff.len() > MAX_DIFF {
-            diff.truncate(MAX_DIFF);
-            diff.push_str("\n\n… diff truncated (too large to display) …\n");
-        }
-        if !diff.trim().is_empty() {
-            let _ = std::fs::create_dir_all(&sessions_dir);
-            let diff_path = sessions_dir.join("session.diff");
-            if std::fs::write(&diff_path, &diff).is_ok() {
-                let meta = serde_json::json!({ "base": git_base }).to_string();
-                let path_str = diff_path.to_string_lossy().into_owned();
-                with_conn(&app, |c| {
-                    session::insert_artifact(c, &session_id, None, "diff", &path_str, Some(&meta))
-                })?;
-            }
-        }
-    }
+    // Capture the final session diff (tracked + untracked). Same single `diff`
+    // artifact that checkpoints refresh.
+    capture_session_diff(&app, &session_id, &default_cwd, &sessions_dir);
 
     // Deregister the cancellation flag (keep-awake guard drops at return).
     app.state::<Cancels>()
