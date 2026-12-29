@@ -5,6 +5,7 @@ import { api, type ClaudeStatus } from "./api";
 import { Icon, type IconName } from "./icons";
 import { PipelinesView } from "./PipelinesView";
 import { SessionsHome } from "./SessionsHome";
+import { KpisView } from "./KpisView";
 import { KnowledgeView } from "./KnowledgeView";
 import { ExpertsView } from "./ExpertsView";
 import { CompanionView } from "./CompanionView";
@@ -17,7 +18,7 @@ interface DbHealth {
   sessions: number;
 }
 
-type View = "sessions" | "pipelines" | "experts" | "knowledge" | "companion" | "settings";
+type View = "sessions" | "pipelines" | "insights" | "experts" | "knowledge" | "companion" | "settings";
 
 // Primary (the core loop of work) and secondary (supporting tools) are grouped
 // in the rail so the essentials don't compete with the extras.
@@ -26,6 +27,7 @@ const PRIMARY: { key: View; label: string; icon: IconName; hint: string }[] = [
   { key: "pipelines", label: "Loops", icon: "loop", hint: "Recipes you can run" },
 ];
 const SECONDARY: { key: View; label: string; icon: IconName; hint: string }[] = [
+  { key: "insights", label: "Insights", icon: "grid", hint: "Spend & throughput KPIs" },
   { key: "experts", label: "Experts", icon: "user", hint: "Reusable agent personas" },
   { key: "knowledge", label: "Knowledge", icon: "book", hint: "Project memory" },
   // "companion" is intentionally not listed — it's an easter egg (Konami code).
@@ -191,6 +193,8 @@ function App() {
             <SessionsHome />
           ) : view === "pipelines" ? (
             <PipelinesView onChanged={loadHealth} />
+          ) : view === "insights" ? (
+            <KpisView />
           ) : view === "experts" ? (
             <ExpertsView />
           ) : view === "companion" ? (

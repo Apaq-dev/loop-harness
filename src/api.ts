@@ -59,6 +59,7 @@ export const api = {
   deleteSession: (id: string) => invoke<void>("delete_session", { id }),
   cleanupWorktree: (id: string) => invoke<void>("cleanup_worktree", { id }),
   pruneSession: (id: string) => invoke<number>("prune_session", { id }),
+  globalKpis: () => invoke<GlobalKpis>("global_kpis"),
   openInEditor: (path: string) => invoke<void>("open_in_editor", { path }),
   createChatSession: (config: ChatConfig) =>
     invoke<string>("create_chat_session", { config }),
@@ -289,4 +290,27 @@ export interface StepEvent {
 export interface StatusEvent {
   session_id: string;
   status: string;
+}
+
+export interface RecipeAgg {
+  name: string;
+  sessions: number;
+  cost_usd: number;
+}
+export interface DaySpend {
+  day: string;
+  cost_usd: number;
+}
+export interface GlobalKpis {
+  sessions: number;
+  completed: number;
+  failed: number;
+  interrupted: number;
+  running: number;
+  cost_usd: number;
+  tokens: number;
+  gate_pass_rate: number | null;
+  avg_duration_secs: number | null;
+  by_recipe: RecipeAgg[];
+  spend_by_day: DaySpend[];
 }

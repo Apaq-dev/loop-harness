@@ -199,6 +199,8 @@ export function SessionDetailView({ detail, onChanged }: { detail: SessionDetail
         <ArtifactsPanel artifacts={detail.artifacts.filter((a) => a.kind !== "diff")} />
       )}
 
+      <SessionMetrics detail={detail} />
+
       <h3>Config snapshot</h3>
       <pre className="snapshot">{JSON.stringify(detail.snapshot, null, 2)}</pre>
     </div>
@@ -255,6 +257,45 @@ function ArtifactRow({ id, kind, path, workingDir }: { id: string; kind: string;
       </div>
       {open && kind === "diff" ? <DiffView text={content} workingDir={workingDir} /> : open ? <pre className="runlog">{content}</pre> : null}
     </div>
+  );
+}
+
+/** Per-step metrics (#5), computed from the session's step runs: iterations,
+ *  spend, and tokens per step — plus which gates failed how often. */
+function SessionMetrics({ detail }: { detail: SessionDetail }) {
+  const runs = detail.step_runs;
+  if (runs.length === 0) return null;
+  // Group by step_index (a loop re-runs the same step across iterations).
+  const byStep = new Map<number, { name: string; kind: string; iters: number; cost: number; tokens: number; fails: number }>();
+  for (const r of runs) {
+    const g = byStep.get(r.step_index) ?? { name: r.name, kind: r.kind, iters: 0, cost: 0, tokens: 0, fails: 0 };
+    g.iters = Math.max(g.iters, r.iteration);
+    g.cost += r.cost_usd;
+    g.tokens += r.tokens;
+    if (r.status === "failed") g.fails += 1;
+    byStep.set(r.step_index, g);
+  }
+  const rows = [...byStep.entries()].sort((a, b) => a[0] - b[0]).map(([, g]) => g);
+  return (
+    <>
+      <h3>Metrics</h3>
+      <table className="kpi-table">
+        <thead>
+          <tr><th>Step</th><th>Iterations</th><th>Fails</th><th>Spend</th><th>Tokens</th></tr>
+        </thead>
+        <tbody>
+          {rows.map((g, i) => (
+            <tr key={i}>
+              <td><span className="badge" style={{ marginRight: 6 }}>{g.kind}</span>{g.name}</td>
+              <td>{g.iters || 1}</td>
+              <td>{g.fails > 0 ? g.fails : "—"}</td>
+              <td>{g.cost > 0 ? `$${g.cost.toFixed(4)}` : "—"}</td>
+              <td>{g.tokens > 0 ? g.tokens.toLocaleString() : "—"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </>
   );
 }
 

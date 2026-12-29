@@ -8,6 +8,7 @@ mod experts;
 mod git;
 mod gitlab;
 mod knowledge;
+mod kpis;
 mod mcp;
 mod model;
 mod pipeline;
@@ -96,6 +97,7 @@ pub fn run() {
             session::read_artifact_b64,
             session::cleanup_worktree,
             session::prune_session,
+            kpis::global_kpis,
             session::delete_session,
             session::open_in_editor,
             chat::create_chat_session,
