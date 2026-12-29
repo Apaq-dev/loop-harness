@@ -19,6 +19,9 @@ export function ChatView({ sessionId, onCreated, onClose }: Props) {
   const [streamThink, setStreamThink] = useState("");
   const [wtPath, setWtPath] = useState<string | null>(null);
   const [wtBranch, setWtBranch] = useState<string | null>(null);
+  const [cfgModel, setCfgModel] = useState("");
+  const [cfgWorktree, setCfgWorktree] = useState(true);
+  const [cfgPerm, setCfgPerm] = useState("acceptEdits");
 
   const endRef = useRef<HTMLDivElement>(null);
   const sidRef = useRef<string | null>(sid);
@@ -79,9 +82,9 @@ export function ChatView({ sessionId, onCreated, onClose }: Props) {
           name: text.slice(0, 60),
           checkout_dir: null, // uses the repo configured in Settings
           working_dir: null,
-          worktree: true,
-          model: null,
-          permission_mode: "acceptEdits",
+          worktree: cfgWorktree,
+          model: cfgModel.trim() || null,
+          permission_mode: cfgPerm,
           system_prompt: null,
           allowed_tools: [],
         };
@@ -120,10 +123,31 @@ export function ChatView({ sessionId, onCreated, onClose }: Props) {
 
       {!sid && (
         <div className="chat-config">
-          <span className="muted">
-            Runs in a fresh git worktree of your configured repo. Set it in Settings if you
-            haven't.
-          </span>
+          <span className="muted">Runs against your configured repo (set it in Settings).</span>
+          <div className="row" style={{ gap: 10, flexWrap: "wrap", marginTop: 6 }}>
+            <label className="inline">
+              model
+              <select value={cfgModel} onChange={(e) => setCfgModel(e.target.value)}>
+                <option value="">default</option>
+                <option value="sonnet">sonnet</option>
+                <option value="opus">opus</option>
+                <option value="haiku">haiku</option>
+              </select>
+            </label>
+            <label className="inline">
+              permission
+              <select value={cfgPerm} onChange={(e) => setCfgPerm(e.target.value)}>
+                <option value="acceptEdits">acceptEdits</option>
+                <option value="default">default</option>
+                <option value="plan">plan</option>
+                <option value="bypassPermissions">bypassPermissions</option>
+              </select>
+            </label>
+            <label className="inline">
+              <input type="checkbox" checked={cfgWorktree} onChange={(e) => setCfgWorktree(e.target.checked)} />
+              isolate in a worktree
+            </label>
+          </div>
         </div>
       )}
 

@@ -207,8 +207,10 @@ export function SessionDetailView({ detail, onChanged }: { detail: SessionDetail
 
       <SessionMetrics detail={detail} />
 
-      <h3>Config snapshot</h3>
-      <pre className="snapshot">{JSON.stringify(detail.snapshot, null, 2)}</pre>
+      <details className="snapshot-details">
+        <summary><h3 style={{ display: "inline", margin: 0 }}>Config snapshot</h3></summary>
+        <pre className="snapshot">{JSON.stringify(detail.snapshot, null, 2)}</pre>
+      </details>
     </div>
   );
 }
@@ -321,10 +323,15 @@ function artifactTitle(a: ArtifactRecord): string {
  *  by type. Untrusted HTML/SVG/Markdown renders in a locked-down iframe. */
 function ArtifactsPanel({ artifacts }: { artifacts: ArtifactRecord[] }) {
   const [sel, setSel] = useState<string>(artifacts[0]?.id ?? "");
+  const [nonce, setNonce] = useState(0);
   const active = artifacts.find((a) => a.id === sel) ?? artifacts[0];
   return (
     <div className="artpanel">
-      <h3>Artifacts</h3>
+      <div className="toolbar" style={{ marginBottom: 8 }}>
+        <h3 style={{ margin: 0 }}>Artifacts</h3>
+        <span className="spacer" />
+        <button className="iconbtn" title="reload artifacts" onClick={() => setNonce((n) => n + 1)}>↻</button>
+      </div>
       <div className="arttabs">
         {artifacts.map((a) => (
           <button
@@ -337,7 +344,7 @@ function ArtifactsPanel({ artifacts }: { artifacts: ArtifactRecord[] }) {
           </button>
         ))}
       </div>
-      {active && <ArtifactContent key={active.id} art={active} />}
+      {active && <ArtifactContent key={`${active.id}-${nonce}`} art={active} />}
     </div>
   );
 }
@@ -605,8 +612,9 @@ function DiffView({ text, workingDir }: { text: string; workingDir?: string | nu
 
 function DiffFileRow({ file, workingDir }: { file: DiffFile; workingDir?: string | null }) {
   const [open, setOpen] = useState(false);
-  const shown = open ? file.lines.slice(0, MAX_FILE_LINES) : [];
-  const extra = file.lines.length - MAX_FILE_LINES;
+  const [limit, setLimit] = useState(MAX_FILE_LINES);
+  const shown = open ? file.lines.slice(0, limit) : [];
+  const extra = file.lines.length - limit;
   return (
     <div className="difffile">
       <div className="row" style={{ cursor: "pointer", gap: 8, alignItems: "center" }} onClick={() => setOpen(!open)}>
@@ -643,7 +651,13 @@ function DiffFileRow({ file, workingDir }: { file: DiffFile; workingDir?: string
             );
           })}
           {extra > 0 && (
-            <span className="dl meta">… {extra} more lines — open the file in your editor to see the rest{"\n"}</span>
+            <span
+              className="dl meta"
+              style={{ cursor: "pointer", textDecoration: "underline" }}
+              onClick={() => setLimit((n) => n + MAX_FILE_LINES)}
+            >
+              … show {Math.min(extra, MAX_FILE_LINES)} more of {extra} (or open in editor){"\n"}
+            </span>
           )}
         </pre>
       )}

@@ -27,6 +27,12 @@ export function LiveActivity({ sessionId }: { sessionId: string }) {
           setIteration(e.payload.iteration);
           setText("");
           setThinking("");
+          // (#7) Segment the transcript with a header so scrollback is readable.
+          const it = e.payload.iteration > 0 ? ` · iteration ${e.payload.iteration}` : "";
+          setLines((l) => {
+            const next = [...l, `── ${e.payload.name}${it} ──`];
+            return next.length > MAX_LINES ? next.slice(next.length - MAX_LINES) : next;
+          });
         }
       }),
       listen<LogEvent>("run:log", (e) => {

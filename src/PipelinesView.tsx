@@ -115,6 +115,7 @@ export function PipelinesView({ onChanged }: { onChanged?: () => void }) {
     try {
       setError(null);
       await api.runPipeline(selectedId, task);
+      setStatus("Started — open the Sessions tab to watch it.");
     } catch (e) {
       setError(String(e));
     }

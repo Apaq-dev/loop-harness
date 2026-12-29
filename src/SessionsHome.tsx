@@ -353,6 +353,7 @@ function PipelineDetail({ id, onClose }: { id: string; onClose: () => void }) {
         )}
       </div>
       {error && <p className="err">{error}</p>}
+      {!detail && !error && <p className="muted" style={{ padding: "0 4px" }}>Loading session…</p>}
       {(detail?.status === "interrupted" || detail?.status === "failed") && (
         <p className="muted" style={{ padding: "0 4px" }}>
           This run {detail?.status === "failed" ? "failed" : "stopped"} at step{" "}
