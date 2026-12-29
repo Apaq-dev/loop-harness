@@ -73,7 +73,8 @@ nix develop . --command cargo test --manifest-path src-tauri/Cargo.toml --lib
    - **Control from Claude Code (MCP)** — enable + port (default `4319`); shows the connect command.
    - **Appearance** — light / dark.
 3. On the **Loops** tab, click **"Write docs + example"** to scaffold `RECIPES.md`, `EXPERTS.md`,
-   and example recipes (`implement-an-issue.yaml`, `babysit-mr.yaml`, `advanced-issue-java.yaml`)
+   and example recipes (`implement-an-issue.yaml`, `babysit-mr.yaml`, `advanced-issue-java.yaml`,
+   and `artifacts-demo.yaml` — a no-agent run that fills the Artifacts tab with one of every type)
    into your recipes folder.
 4. On **Sessions**, hit **＋ New**, pick a loop, type the task, and **Start**. Watch it on the
    dashboard (Blocked / Running / Recent); drill into any session for live logs, the diff, and

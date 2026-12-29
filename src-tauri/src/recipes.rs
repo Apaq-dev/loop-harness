@@ -147,6 +147,10 @@ pub fn scaffold_recipes(app: AppHandle, dir: Option<String>) -> Result<String, S
     if !advanced.exists() {
         std::fs::write(&advanced, ADVANCED_RECIPE).map_err(|e| e.to_string())?;
     }
+    let demo = folder.join("artifacts-demo.yaml");
+    if !demo.exists() {
+        std::fs::write(&demo, DEMO_RECIPE).map_err(|e| e.to_string())?;
+    }
     Ok(folder.to_string_lossy().into_owned())
 }
 
@@ -1034,6 +1038,95 @@ phases:
           separate 'babysit-mr' recipe with {{project}}/{{mr_iid}} bound (then mark the MR ready).
 "#;
 
+/// A no-agent demo: each gate writes one artifact of every supported type into
+/// `.loop/artifacts/`, so running it populates the session's Artifacts tab (and
+/// its 8 phases exercise the loop graph) without spending anything. (#29 demo)
+const DEMO_RECIPE: &str = r#"name: Artifacts demo
+# Run this to see every artifact renderer + the loop graph, with no agent spend:
+# each phase's gate just writes a file into .loop/artifacts/.
+shell: bash
+phases:
+  - name: Markdown
+    steps:
+      - name: write report.md
+        gate: |
+          mkdir -p .loop/artifacts
+          cat > .loop/artifacts/report.md <<'MD'
+          # Run report
+          A **Markdown** artifact, rendered on a clean sheet.
+          - acceptance criterion one
+          - acceptance criterion two
+          Some `inline code`, a [link](https://example.com), and a block:
+          ```
+          mvn -q test -Dsurefire.suiteXmlFiles=testng-issue.xml
+          ```
+          MD
+  - name: HTML
+    steps:
+      - name: write dashboard.html
+        gate: |
+          mkdir -p .loop/artifacts
+          cat > .loop/artifacts/dashboard.html <<'HTML'
+          <h2>HTML dashboard</h2>
+          <p>Rendered in a sandboxed iframe (no scripts, no app access).</p>
+          <table>
+            <tr><th>Module</th><th>Tests</th></tr>
+            <tr><td>web</td><td>42</td></tr>
+            <tr><td>api</td><td>17</td></tr>
+          </table>
+          HTML
+  - name: SVG
+    steps:
+      - name: write diagram.svg
+        gate: |
+          mkdir -p .loop/artifacts
+          cat > .loop/artifacts/diagram.svg <<'SVG'
+          <svg xmlns='http://www.w3.org/2000/svg' width='240' height='90'>
+            <rect x='5' y='5' width='230' height='80' rx='12' fill='#ececfb' stroke='#8b8bf0' stroke-width='2'/>
+            <text x='120' y='52' text-anchor='middle' font-family='sans-serif' font-size='18' fill='#4a46c4'>SVG artifact</text>
+          </svg>
+          SVG
+  - name: JSON
+    steps:
+      - name: write data.json
+        gate: |
+          mkdir -p .loop/artifacts
+          cat > .loop/artifacts/data.json <<'JSON'
+          { "ok": true, "files_changed": 3, "modules": ["web", "api"], "nested": { "a": 1, "b": [1, 2, 3] } }
+          JSON
+  - name: Bar chart
+    steps:
+      - name: write tests.chart.json
+        gate: |
+          mkdir -p .loop/artifacts
+          cat > .loop/artifacts/tests.chart.json <<'CHART'
+          { "type": "bar", "title": "Tests by module",
+            "data": [ {"label":"web","value":42}, {"label":"api","value":17}, {"label":"core","value":63}, {"label":"ui","value":28} ] }
+          CHART
+  - name: Line chart
+    steps:
+      - name: write trend.chart.json
+        gate: |
+          mkdir -p .loop/artifacts
+          cat > .loop/artifacts/trend.chart.json <<'CHART'
+          { "type": "line", "title": "Iterations to green",
+            "data": [ {"label":"run 1","value":5}, {"label":"run 2","value":3}, {"label":"run 3","value":4}, {"label":"run 4","value":1} ] }
+          CHART
+  - name: Image
+    steps:
+      - name: write sample.png
+        gate: |
+          mkdir -p .loop/artifacts
+          printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAKAAAABGCAYAAABL0p+yAAAA1UlEQVR4nO3bIQEAMRDEwPNZSfX3OuqglRHwA4YvCN1Z67tQmXoA/yZAUgIkJUBSAiQlQFICJCVAUgIkJUBSAiQlQFICJCVAUgIkJUBSAiQlQFICJCVAUgIkJUBSAiQlQFICJDV7nwsVAZISICkBkhIgKQGSEiApAZISICkBkhIgKQGSEiApAZISICkBkhIgKQGSEiApnxBSAiQlQFICJCVAUgIkJUBSAiQlQFICJCVAUgIkJUBSAiQlQFICJCVAUgIkJUBSAiQlQFICJCVAUgIkJUBSD0Tt8M1H2BWnAAAAAElFTkSuQmCC' \
+            | openssl base64 -A -d > .loop/artifacts/sample.png
+  - name: Text
+    steps:
+      - name: write notes.txt
+        gate: |
+          mkdir -p .loop/artifacts
+          printf 'A plain text artifact.\nShown verbatim in a monospace box.\n' > .loop/artifacts/notes.txt
+"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1044,6 +1137,7 @@ mod tests {
         recipe_yaml::parse(EXAMPLE_RECIPE).expect("example recipe must parse");
         recipe_yaml::parse(BABYSIT_RECIPE).expect("babysit recipe must parse");
         recipe_yaml::parse(ADVANCED_RECIPE).expect("advanced recipe must parse");
+        recipe_yaml::parse(DEMO_RECIPE).expect("demo recipe must parse");
     }
 
     #[test]
