@@ -55,12 +55,18 @@ export function SessionsView() {
         api.getSession(e.payload.session_id).then(setDetail).catch(() => {});
       }
     });
+    // Coalesce the per-step refetch: steps can stream fast, and a full
+    // getSession per event made an open live session janky (perf).
+    let stepTimer: ReturnType<typeof setTimeout> | null = null;
     const stepUn = listen("run:step", () => {
-      if (selectedRef.current) {
-        api.getSession(selectedRef.current).then(setDetail).catch(() => {});
-      }
+      if (!selectedRef.current || stepTimer) return;
+      stepTimer = setTimeout(() => {
+        stepTimer = null;
+        if (selectedRef.current) api.getSession(selectedRef.current).then(setDetail).catch(() => {});
+      }, 800);
     });
     return () => {
+      if (stepTimer) clearTimeout(stepTimer);
       un.then((f) => f());
       stepUn.then((f) => f());
     };

@@ -184,10 +184,11 @@ function Grid({ onOpen }: { onOpen: (m: Mode) => void }) {
 
   useEffect(() => {
     refresh();
+    // Refresh on status changes + a slow poll. NOT on every run:step — that
+    // fired a full list reload per step during live runs (perf).
     const subs = [
       listen("chat:status", () => refresh()),
       listen("run:status", () => refresh()),
-      listen("run:step", () => refresh()),
     ];
     const iv = setInterval(refresh, 3000);
     return () => {

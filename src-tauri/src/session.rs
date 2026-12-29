@@ -306,27 +306,6 @@ pub struct SessionDetail {
     pub artifacts: Vec<ArtifactRecord>,
 }
 
-fn snapshot_name(json: &str) -> String {
-    serde_json::from_str::<PipelineDefinition>(json)
-        .map(|d| d.name)
-        .unwrap_or_else(|_| "(unknown)".into())
-}
-
-fn snapshot_step_count(json: &str) -> usize {
-    serde_json::from_str::<PipelineDefinition>(json)
-        .map(|d| d.steps.len())
-        .unwrap_or(0)
-}
-
-fn snapshot_step_name(json: &str, idx: i64) -> Option<String> {
-    if idx < 0 {
-        return None;
-    }
-    serde_json::from_str::<PipelineDefinition>(json)
-        .ok()
-        .and_then(|d| d.steps.get(idx as usize).map(|s| s.name.clone()))
-}
-
 fn sessions(conn: &Connection) -> Result<Vec<SessionSummary>, String> {
     let mut stmt = conn
         .prepare(
@@ -341,15 +320,22 @@ fn sessions(conn: &Connection) -> Result<Vec<SessionSummary>, String> {
         .query_map([], |row| {
             let snapshot: String = row.get(6)?;
             let current_step: Option<i64> = row.get(3)?;
+            // Parse the snapshot ONCE per row (not 3×) — this list is polled.
+            let def = serde_json::from_str::<PipelineDefinition>(&snapshot).ok();
+            let name = def.as_ref().map(|d| d.name.clone()).unwrap_or_else(|| "(unknown)".into());
+            let total_steps = def.as_ref().map(|d| d.steps.len()).unwrap_or(0);
+            let current_step_name = current_step
+                .filter(|i| *i >= 0)
+                .and_then(|i| def.as_ref().and_then(|d| d.steps.get(i as usize).map(|s| s.name.clone())));
             Ok(SessionSummary {
                 id: row.get(0)?,
                 pipeline_id: row.get(1)?,
-                name: snapshot_name(&snapshot),
+                name,
                 kind: row.get(7)?,
                 status: row.get(2)?,
                 current_step,
-                total_steps: snapshot_step_count(&snapshot),
-                current_step_name: current_step.and_then(|i| snapshot_step_name(&snapshot, i)),
+                total_steps,
+                current_step_name,
                 started_at: row.get(4)?,
                 ended_at: row.get(5)?,
                 run_count: row.get(8)?,
