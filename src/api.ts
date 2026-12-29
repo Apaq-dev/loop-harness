@@ -28,6 +28,8 @@ export const api = {
       approved: approved ?? null,
     }),
   resumeSession: (id: string) => invoke<void>("resume_session", { sessionId: id }),
+  steerSession: (id: string, text: string) => invoke<void>("steer_session", { sessionId: id, text }),
+  stopChat: (id: string) => invoke<void>("stop_chat", { sessionId: id }),
   launchBatch: (
     pipelineId: string,
     titles: string[],

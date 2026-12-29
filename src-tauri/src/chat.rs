@@ -6,8 +6,12 @@
 //! `chat:event` messages to the UI and persist the transcript to `chat_messages`.
 //! Billing is the user's subscription (ANTHROPIC_API_KEY is stripped).
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use chrono::Utc;
 use rusqlite::{params, Connection};
@@ -19,6 +23,21 @@ use tokio::process::Command as TokioCommand;
 use uuid::Uuid;
 
 use crate::db::Db;
+
+/// Per-chat cancellation flags so a running turn can be interrupted. (#4)
+#[derive(Default)]
+pub struct ChatCancels(pub Mutex<HashMap<String, Arc<AtomicBool>>>);
+
+/// Interrupt a chat session's in-flight turn.
+#[tauri::command]
+pub fn stop_chat(app: AppHandle, session_id: String) -> Result<(), String> {
+    let reg = app.state::<ChatCancels>();
+    let map = reg.0.lock().map_err(|e| e.to_string())?;
+    if let Some(flag) = map.get(&session_id) {
+        flag.store(true, Ordering::Relaxed);
+    }
+    Ok(())
+}
 
 /// Stored per-session config (also serves as the session's snapshot JSON; the
 /// `name` field doubles as the session title for the sessions list).
@@ -348,6 +367,12 @@ pub fn send_chat_message(app: AppHandle, session_id: String, message: String) ->
         ChatEvent { session_id: session_id.clone(), role: "assistant", text: String::new(), tool: None },
     );
 
+    // Register a cancel flag so stop_chat can interrupt this turn. (#4)
+    let cancel = Arc::new(AtomicBool::new(false));
+    if let Ok(mut m) = app.state::<ChatCancels>().0.lock() {
+        m.insert(session_id.clone(), cancel.clone());
+    }
+
     tauri::async_runtime::spawn(async move {
         let _ = app.emit(
             "chat:status",
@@ -355,12 +380,15 @@ pub fn send_chat_message(app: AppHandle, session_id: String, message: String) ->
         );
         let _ = with_conn(&app, |c| crate::session::set_status(c, &session_id, "running"));
 
-        if let Err(e) = run_turn(&app, &session_id, &config, &agent_session_id, resume, &message).await {
+        if let Err(e) = run_turn(&app, &session_id, &config, &agent_session_id, resume, &message, &cancel).await {
             let _ = with_conn(&app, |c| insert_message(c, &session_id, "error", &e, None));
             let _ = app.emit(
                 "chat:event",
                 ChatEvent { session_id: session_id.clone(), role: "error", text: e, tool: None },
             );
+        }
+        if let Ok(mut m) = app.state::<ChatCancels>().0.lock() {
+            m.remove(&session_id);
         }
 
         let _ = with_conn(&app, |c| crate::session::set_status(c, &session_id, "idle"));
@@ -372,6 +400,7 @@ pub fn send_chat_message(app: AppHandle, session_id: String, message: String) ->
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_turn(
     app: &AppHandle,
     session_id: &str,
@@ -379,6 +408,7 @@ async fn run_turn(
     agent_session_id: &str,
     resume: bool,
     message: &str,
+    cancel: &AtomicBool,
 ) -> Result<(), String> {
     let cwd = match config.working_dir.as_deref().filter(|d| !d.trim().is_empty()) {
         Some(d) => {
@@ -411,9 +441,18 @@ async fn run_turn(
     let mut err = BufReader::new(child.stderr.take().unwrap()).lines();
     let (mut out_done, mut err_done) = (false, false);
     let mut turn_error: Option<String> = None;
+    let mut stopped = false;
 
     while !(out_done && err_done) {
         tokio::select! {
+            // (#4) Poll for an interrupt and kill the turn promptly.
+            _ = tokio::time::sleep(Duration::from_millis(250)) => {
+                if cancel.load(Ordering::Relaxed) {
+                    let _ = child.start_kill();
+                    stopped = true;
+                    break;
+                }
+            }
             r = out.next_line(), if !out_done => match r.map_err(|e| e.to_string())? {
                 Some(line) => {
                     if let Ok(v) = serde_json::from_str::<Value>(&line) {
@@ -444,6 +483,15 @@ async fn run_turn(
     }
 
     let status = child.wait().await.map_err(|e| e.to_string())?;
+    if stopped {
+        // Interrupted by the user — record it, don't surface as an error.
+        let _ = with_conn(app, |c| insert_message(c, session_id, "result", "(stopped)", None));
+        let _ = app.emit(
+            "chat:event",
+            ChatEvent { session_id: session_id.to_string(), role: "result", text: "(stopped)".into(), tool: None },
+        );
+        return Ok(());
+    }
     if !status.success() && turn_error.is_none() {
         return Err(format!("claude exited with {}", status.code().unwrap_or(-1)));
     }

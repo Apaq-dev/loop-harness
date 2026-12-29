@@ -45,6 +45,23 @@ pub struct WaitSignal {
 #[derive(Default)]
 pub struct Waits(pub Mutex<HashMap<String, Arc<WaitSignal>>>);
 
+/// Per-session live steering text (session_id -> the shared `{{guidance}}` cell),
+/// so `steer_session` can nudge a running loop between steps. (#3)
+#[derive(Default)]
+pub struct Steers(pub Mutex<HashMap<String, Arc<Mutex<String>>>>);
+
+/// Set steering text for a running session; the next agent step folds it into
+/// its prompt as `{{guidance}}`. Unlike a `wait`, this doesn't pause anything.
+#[tauri::command]
+pub fn steer_session(app: AppHandle, session_id: String, text: String) -> Result<(), String> {
+    let reg = app.state::<Steers>();
+    let map = reg.0.lock().map_err(|e| e.to_string())?;
+    if let Some(cell) = map.get(&session_id) {
+        *cell.lock().map_err(|e| e.to_string())? = text;
+    }
+    Ok(())
+}
+
 /// Resume a session paused at a `wait` checkpoint, optionally with steering text
 /// that later agent steps can reference as `{{guidance}}`.
 #[tauri::command]
@@ -905,7 +922,13 @@ async fn drive(
     let sessions_dir = app_data.join("sessions").join(&session_id);
     // Knowledge is keyed by the pipeline's working dir (base, not the worktree).
     let project = knowledge::project_key(def.working_dir.as_deref());
-    let guidance = Mutex::new(String::new());
+    // Shared steering cell, registered so `steer_session` can nudge a live run. (#3)
+    let guidance = Arc::new(Mutex::new(String::new()));
+    app.state::<Steers>()
+        .0
+        .lock()
+        .map_err(|e| e.to_string())?
+        .insert(session_id.clone(), guidance.clone());
 
     let ctx = Ctx {
         app: &app,
@@ -916,7 +939,7 @@ async fn drive(
         cancel: &cancel,
         vars: &vars,
         project: &project,
-        guidance: &guidance,
+        guidance: guidance.as_ref(),
     };
 
     let mut overall_ok = true;
@@ -979,12 +1002,15 @@ async fn drive(
     // artifact that checkpoints refresh.
     capture_session_diff(&app, &session_id, &default_cwd, &sessions_dir);
 
-    // Deregister the cancellation flag (keep-awake guard drops at return).
+    // Deregister the cancellation flag + steer cell (keep-awake drops at return).
     app.state::<Cancels>()
         .0
         .lock()
         .map_err(|e| e.to_string())?
         .remove(&session_id);
+    if let Ok(mut s) = app.state::<Steers>().0.lock() {
+        s.remove(&session_id);
+    }
 
     let final_status = if cancelled {
         "cancelled"
@@ -1006,9 +1032,9 @@ async fn drive(
 pub fn resume_session(app: AppHandle, session_id: String) -> Result<(), String> {
     let (status, snapshot_json, working_dir, current_step, vars_json, resume_json) =
         with_conn(&app, |c| session::load_for_resume(c, &session_id))?;
-    if status != "interrupted" {
+    if status != "interrupted" && status != "failed" {
         return Err(format!(
-            "Only interrupted sessions can be resumed (this one is '{status}')."
+            "Only interrupted or failed sessions can be resumed (this one is '{status}')."
         ));
     }
     let def: PipelineDefinition =

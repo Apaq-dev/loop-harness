@@ -58,6 +58,8 @@ pub fn run() {
             app.manage(db::Db(std::sync::Mutex::new(conn)));
             app.manage(run::Cancels::default());
             app.manage(run::Waits::default());
+            app.manage(run::Steers::default());
+            app.manage(chat::ChatCancels::default());
             // Crash recovery: pick up the just-interrupted runs where they left
             // off (fine-grained resume), unless the user disabled it.
             if auto_resume {
@@ -90,6 +92,7 @@ pub fn run() {
             run::stop_session,
             run::continue_session,
             run::resume_session,
+            run::steer_session,
             session::list_sessions,
             session::get_session,
             session::read_step_log,
@@ -103,6 +106,7 @@ pub fn run() {
             chat::create_chat_session,
             chat::get_chat,
             chat::send_chat_message,
+            chat::stop_chat,
             agent::check_claude,
             gitlab::set_gitlab_token,
             gitlab::clear_gitlab_token,

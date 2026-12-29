@@ -307,6 +307,7 @@ function PipelineDetail({ id, onClose }: { id: string; onClose: () => void }) {
   const [detail, setDetail] = useState<SessionDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [guidance, setGuidance] = useState("");
+  const [steer, setSteer] = useState("");
   const idRef = useRef(id);
   idRef.current = id;
 
@@ -336,7 +337,7 @@ function PipelineDetail({ id, onClose }: { id: string; onClose: () => void }) {
         {detail?.status === "running" && (
           <button onClick={() => api.stopSession(id)}>■ Stop</button>
         )}
-        {detail?.status === "interrupted" && (
+        {(detail?.status === "interrupted" || detail?.status === "failed") && (
           <button
             onClick={async () => {
               try {
@@ -352,11 +353,31 @@ function PipelineDetail({ id, onClose }: { id: string; onClose: () => void }) {
         )}
       </div>
       {error && <p className="err">{error}</p>}
-      {detail?.status === "interrupted" && (
+      {(detail?.status === "interrupted" || detail?.status === "failed") && (
         <p className="muted" style={{ padding: "0 4px" }}>
-          This run stopped partway (step {(detail.current_step ?? 0) + 1}). Resume re-runs from
-          there using the saved config and working dir.
+          This run {detail?.status === "failed" ? "failed" : "stopped"} at step{" "}
+          {(detail.current_step ?? 0) + 1}. Resume re-runs from there using the saved config and
+          working dir.
         </p>
+      )}
+      {detail?.status === "running" && (
+        <div className="row" style={{ padding: "0 4px 8px", gap: 8 }}>
+          <input
+            className="grow"
+            value={steer}
+            placeholder="steer the running agent — applied on the next step as {{guidance}}"
+            onChange={(e) => setSteer(e.target.value)}
+          />
+          <button
+            disabled={!steer.trim()}
+            onClick={async () => {
+              await api.steerSession(id, steer);
+              setSteer("");
+            }}
+          >
+            Steer
+          </button>
+        </div>
       )}
       {detail?.status === "waiting" && (() => {
         const cur = detail.current_step != null ? detail.snapshot.steps[detail.current_step] : undefined;
