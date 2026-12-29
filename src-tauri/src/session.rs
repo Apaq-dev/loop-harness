@@ -424,9 +424,14 @@ fn session_detail(conn: &Connection, id: &str) -> Result<SessionDetail, String> 
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
 
-    let branch = working_dir
-        .as_deref()
-        .and_then(|d| crate::git::current_branch(std::path::Path::new(d)));
+    // Derive the worktree branch from its folder name instead of spawning `git`
+    // per detail open — process spawns are costly on Windows (+ AV scanning). Our
+    // worktree dirs are named with a uuid and branched `loop/<first 8>`; a
+    // non-worktree dir (ran in the base repo) just shows no branch. (#1)
+    let branch = working_dir.as_deref().and_then(|d| {
+        let base = std::path::Path::new(d).file_name()?.to_str()?;
+        (base.len() >= 32).then(|| format!("loop/{}", &base[..8]))
+    });
 
     Ok(SessionDetail {
         id: id.to_string(),

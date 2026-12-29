@@ -214,10 +214,12 @@ pub fn get_chat(app: AppHandle, session_id: String) -> Result<ChatDetail, String
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
 
-        let branch = config
-            .working_dir
-            .as_deref()
-            .and_then(|d| crate::git::current_branch(std::path::Path::new(d)));
+        // Derive from the worktree folder name rather than spawning `git` per
+        // open (costly on Windows). Our worktree dirs are uuids → loop/<first 8>.
+        let branch = config.working_dir.as_deref().and_then(|d| {
+            let base = std::path::Path::new(d).file_name()?.to_str()?;
+            (base.len() >= 32).then(|| format!("loop/{}", &base[..8]))
+        });
         Ok(ChatDetail {
             id: session_id.clone(),
             status,
