@@ -67,6 +67,8 @@ export const api = {
   cleanupWorktree: (id: string) => invoke<void>("cleanup_worktree", { id }),
   pruneSession: (id: string) => invoke<number>("prune_session", { id }),
   globalKpis: () => invoke<GlobalKpis>("global_kpis"),
+  checkUpdate: () => invoke<UpdateInfo | null>("check_update"),
+  installUpdate: () => invoke<void>("install_update"),
   openInEditor: (path: string) => invoke<void>("open_in_editor", { path }),
   createChatSession: (config: ChatConfig) =>
     invoke<string>("create_chat_session", { config }),
@@ -320,4 +322,10 @@ export interface GlobalKpis {
   avg_duration_secs: number | null;
   by_recipe: RecipeAgg[];
   spend_by_day: DaySpend[];
+}
+
+export interface UpdateInfo {
+  version: string;
+  current: string;
+  notes: string;
 }

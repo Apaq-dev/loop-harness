@@ -32,13 +32,19 @@ jobs:
       - name: Install frontend deps
         run: npm ci
 
-      # Builds the frontend (via the config's beforeBuildCommand) + the Rust app,
-      # bundles the Windows installers, and uploads them to a DRAFT release.
+      # Builds the frontend + Rust app, bundles the Windows installers, SIGNS the
+      # updater artifacts + generates latest.json, and publishes the release.
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Updater signing (from `tauri signer generate`). Required for the
+          # updater to verify downloads; set these as repo Actions secrets.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "loop-harness ${{ github.ref_name }}"
-          releaseDraft: true
+          # Auto-publish so the updater endpoint
+          # (releases/latest/download/latest.json) resolves and clients update.
+          releaseDraft: false
           prerelease: false

@@ -16,6 +16,8 @@ export function SettingsView({
   const [repo, setRepo] = useState("");
   const [recipes, setRecipes] = useState("");
   const [worktreeRoot, setWorktreeRoot] = useState("");
+  const [updMsg, setUpdMsg] = useState<string | null>(null);
+  const [updBusy, setUpdBusy] = useState(false);
   const [editor, setEditor] = useState("code");
   const [autoResume, setAutoResume] = useState(true);
   const [mcpEnabled, setMcpEnabled] = useState(true);
@@ -114,6 +116,33 @@ export function SettingsView({
       <h3>Editor command</h3>
       <p className="muted">Used by “Open in editor” on a session's worktree (e.g. <code>code</code>, <code>cursor</code>, <code>subl</code>).</p>
       <input className="mono" style={{ width: 200 }} value={editor} onChange={(e) => setEditor(e.target.value)} />
+
+      <h3>Updates</h3>
+      <p className="muted">loop-harness checks on launch. Check now (install from the banner that appears):</p>
+      <div className="row">
+        <button
+          disabled={updBusy}
+          onClick={async () => {
+            setUpdBusy(true);
+            setUpdMsg("Checking…");
+            try {
+              const u = await api.checkUpdate();
+              setUpdMsg(
+                u
+                  ? `Update available: v${u.version} (you have v${u.current}). Restart or relaunch to get the install banner.`
+                  : "You're on the latest version."
+              );
+            } catch (e) {
+              setUpdMsg(String(e));
+            } finally {
+              setUpdBusy(false);
+            }
+          }}
+        >
+          Check for updates
+        </button>
+        {updMsg && <span className="muted">{updMsg}</span>}
+      </div>
 
       <h3>Crash recovery</h3>
       <p className="muted">

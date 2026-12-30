@@ -39,6 +39,9 @@ function App() {
   const [claude, setClaude] = useState<ClaudeStatus | null>(null);
   const [repo, setRepo] = useState<string | null>(null);
   const [counts, setCounts] = useState<{ waiting: number; running: number }>({ waiting: 0, running: 0 });
+  const [update, setUpdate] = useState<import("./api").UpdateInfo | null>(null);
+  const [updating, setUpdating] = useState(false);
+  const [updateErr, setUpdateErr] = useState<string | null>(null);
   const [theme, setTheme] = useState<"light" | "dark">(
     () => (localStorage.getItem("theme") as "light" | "dark") || "light"
   );
@@ -58,6 +61,11 @@ function App() {
     loadHealth();
     api.getSetting("repo_path").then((v) => setRepo(v && v.trim() ? v.trim() : null)).catch(() => {});
   }, [loadHealth, view]);
+
+  // One update check on launch (non-blocking). Manual re-check lives in Settings.
+  useEffect(() => {
+    api.checkUpdate().then(setUpdate).catch(() => {});
+  }, []);
 
   useEffect(() => {
     api.checkClaude().then(setClaude).catch(() => {});
@@ -176,6 +184,35 @@ function App() {
       </header>
 
       <div className="body">
+        {update && (
+          <div className="updatebanner">
+            <Icon name="zap" size={15} />
+            <strong>Update available — v{update.version}</strong>
+            <span className="muted">(you have v{update.current})</span>
+            {counts.running + counts.waiting > 0 && (
+              <span className="muted">· a session is active; it will restart</span>
+            )}
+            {updateErr && <span className="err" style={{ fontSize: 11 }}>{updateErr}</span>}
+            <span className="spacer" />
+            <button
+              className="btn primary"
+              disabled={updating}
+              onClick={async () => {
+                setUpdating(true);
+                setUpdateErr(null);
+                try {
+                  await api.installUpdate(); // app restarts on success
+                } catch (e) {
+                  setUpdating(false);
+                  setUpdateErr(String(e));
+                }
+              }}
+            >
+              {updating ? "Installing…" : "Install & restart"}
+            </button>
+            <button className="iconbtn" title="dismiss" onClick={() => setUpdate(null)}>✕</button>
+          </div>
+        )}
         {needsSetup && (
           <div className="setupbanner">
             <Icon name="alert" size={15} />

@@ -24,6 +24,17 @@ Download the latest installer from the repo's **Releases** → `vX.Y.Z`:
 The installers are **unsigned**, so Windows SmartScreen shows "unknown publisher" → **More info →
 Run anyway**. Or [build from source](#develop--build-from-source).
 
+### Updates
+
+From **v0.4.0** onward the app **updates itself**: it checks on launch (and via
+**Settings → Updates → Check for updates**) and, when a newer signed release is
+out, shows an **"Update available"** banner → **Install & restart**. Downloads are
+verified against the app's updater public key, so a compromised host can't push a
+bad build. Your data (DB, loops, sessions, worktrees, settings) is preserved
+across updates. (The one manual step is the **first** updater-enabled install —
+v0.3.0 predates the updater, so grab v0.4.0 from Releases once; after that it's
+automatic.)
+
 ### Runtime prerequisites (on the machine that runs the work)
 
 The harness orchestrates other tools — they must be present:

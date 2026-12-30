@@ -9,6 +9,7 @@ mod git;
 mod gitlab;
 mod knowledge;
 mod kpis;
+mod updater;
 mod mcp;
 mod model;
 mod pipeline;
@@ -33,6 +34,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             // Open (and migrate) the SQLite database in the per-app data dir,
             // then stash the connection as managed state for commands to use.
@@ -102,6 +104,8 @@ pub fn run() {
             session::cleanup_worktree,
             session::prune_session,
             kpis::global_kpis,
+            updater::check_update,
+            updater::install_update,
             session::delete_session,
             session::open_in_editor,
             chat::create_chat_session,
