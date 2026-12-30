@@ -175,11 +175,28 @@ export function SessionDetailView({ detail, onChanged }: { detail: SessionDetail
       <h3>Loop graph <span className="muted" style={{ fontWeight: 400 }}>· drag to arrange · click a step</span></h3>
       <SessionGraph snapshot={detail.snapshot} runs={detail.step_runs} onSelect={setSelected} />
 
-      {step && (
+      {step && (() => {
+        // (#10) A top-level phase can be re-run from here (re-drives this phase
+        // onward). Only when the session is finished and the selected step is a
+        // top-level phase (not a nested child).
+        const phaseIdx = detail.snapshot.steps.findIndex((s) => s.id === step.id);
+        return (
         <div className="stepdetails">
           <div className="toolbar">
             <span className="badge">{step.kind.type}</span>
             <strong className="grow">{step.name}</strong>
+            {terminal && phaseIdx >= 0 && (
+              <button
+                className="newbtn"
+                title="re-run this phase and everything after it, in the same worktree"
+                onClick={async () => {
+                  await api.rerunFrom(detail.id, phaseIdx);
+                  onChanged?.();
+                }}
+              >
+                ↻ Re-run from here
+              </button>
+            )}
             <button className="iconbtn" onClick={() => setSelected(null)}>✕</button>
           </div>
           <StepConfig step={step} />
@@ -188,7 +205,8 @@ export function SessionDetailView({ detail, onChanged }: { detail: SessionDetail
           ))}
           {stepRuns.length === 0 && <p className="muted">Not run yet.</p>}
         </div>
-      )}
+        );
+      })()}
 
       {detail.artifacts.filter((a) => a.kind === "diff").length > 0 && (
         <>

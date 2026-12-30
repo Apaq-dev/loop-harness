@@ -92,6 +92,7 @@ pub fn run() {
             run::stop_session,
             run::continue_session,
             run::resume_session,
+            run::rerun_from,
             run::steer_session,
             session::list_sessions,
             session::get_session,

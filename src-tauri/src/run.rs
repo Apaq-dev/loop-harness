@@ -1059,6 +1059,39 @@ pub fn resume_session(app: AppHandle, session_id: String) -> Result<(), String> 
     Ok(())
 }
 
+/// Re-run a finished session from a given top-level phase onward: re-drive its
+/// steps starting at `step_index`, fresh (no loop checkpoint), in the same
+/// worktree + vars. Refuses while the session is live. (#10)
+#[tauri::command]
+pub fn rerun_from(app: AppHandle, session_id: String, step_index: usize) -> Result<(), String> {
+    let (status, snapshot_json, working_dir, _current_step, vars_json, _resume_json) =
+        with_conn(&app, |c| session::load_for_resume(c, &session_id))?;
+    if status == "running" || status == "waiting" {
+        return Err("Stop the session before re-running a phase.".into());
+    }
+    let def: PipelineDefinition =
+        serde_json::from_str(&snapshot_json).map_err(|e| e.to_string())?;
+    if step_index >= def.steps.len() {
+        return Err("No such phase to re-run.".into());
+    }
+    let vars: BTreeMap<String, String> = vars_json
+        .as_deref()
+        .and_then(|j| serde_json::from_str(j).ok())
+        .unwrap_or_default();
+    let cwd = working_dir
+        .filter(|d| !d.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+    // Clear any stale loop checkpoint so the re-run starts the phase clean.
+    with_conn(&app, |c| session::set_resume_state(c, &session_id, None))?;
+    with_conn(&app, |c| session::set_status(c, &session_id, "running"))?;
+    emit_status(&app, &session_id, "running");
+    tauri::async_runtime::spawn(async move {
+        let _ = drive(app, session_id, def, cwd, vars, step_index, None).await;
+    });
+    Ok(())
+}
+
 fn emit_status(app: &AppHandle, session_id: &str, status: &str) {
     let _ = app.emit(
         "run:status",

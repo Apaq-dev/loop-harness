@@ -352,7 +352,13 @@ function PipelineDetail({ id, onClose }: { id: string; onClose: () => void }) {
           </button>
         )}
       </div>
-      {error && <p className="err">{error}</p>}
+      {error && (
+        <div className="card" style={{ margin: "0 4px 10px" }}>
+          <div className="err" style={{ marginBottom: 6 }}>Couldn't load this session.</div>
+          <div className="muted" style={{ fontSize: 11, marginBottom: 8 }}>{error}</div>
+          <button onClick={() => { setError(null); load(); }}>↻ Retry</button>
+        </div>
+      )}
       {!detail && !error && <p className="muted" style={{ padding: "0 4px" }}>Loading session…</p>}
       {(detail?.status === "interrupted" || detail?.status === "failed") && (
         <p className="muted" style={{ padding: "0 4px" }}>

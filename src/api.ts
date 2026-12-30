@@ -29,6 +29,7 @@ export const api = {
     }),
   resumeSession: (id: string) => invoke<void>("resume_session", { sessionId: id }),
   steerSession: (id: string, text: string) => invoke<void>("steer_session", { sessionId: id, text }),
+  rerunFrom: (id: string, stepIndex: number) => invoke<void>("rerun_from", { sessionId: id, stepIndex }),
   stopChat: (id: string) => invoke<void>("stop_chat", { sessionId: id }),
   launchBatch: (
     pipelineId: string,
