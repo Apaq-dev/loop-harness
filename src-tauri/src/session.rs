@@ -121,6 +121,172 @@ pub fn rename_session(state: tauri::State<'_, Db>, id: String, title: String) ->
     set_title(&conn, &id, &title)
 }
 
+/// Persist what the developer entered at a `wait` checkpoint — the text and
+/// whether it was Approve or Request-changes — on that step run, as
+/// `{approved,text}` JSON, so it survives into the facts file + history. (#31)
+pub(crate) fn set_step_note(
+    conn: &Connection,
+    step_run_id: &str,
+    approved: Option<bool>,
+    text: &str,
+) -> Result<(), String> {
+    let note = serde_json::json!({ "approved": approved, "text": text }).to_string();
+    conn.execute(
+        "UPDATE step_runs SET note = ?2 WHERE id = ?1",
+        params![step_run_id, note],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Version of the `.loop/session.json` / `sessions_facts` contract. Bump when
+/// the shape changes so recipes can guard against it. (#31)
+pub const FACTS_SCHEMA: u32 = 1;
+
+/// A session's own facts, assembled from the DB — the single source rendered
+/// to both `.loop/session.json` and the `sessions_facts` MCP tool. (#31)
+#[derive(Serialize)]
+pub struct SessionFacts {
+    pub schema: u32,
+    pub session_id: String,
+    pub name: String,
+    pub title: Option<String>,
+    pub task: Option<String>,
+    pub branch: Option<String>,
+    pub status: String,
+    pub working_dir: Option<String>,
+    pub started_at: String,
+    pub ended_at: Option<String>,
+    pub cost_usd: f64,
+    pub tokens: i64,
+    pub steps: Vec<StepFact>,
+    pub checkpoints: Vec<Checkpoint>,
+}
+
+#[derive(Serialize)]
+pub struct StepFact {
+    pub step_index: i64,
+    pub name: String,
+    pub kind: String,
+    pub round: i64,
+    pub status: String,
+    pub exit_code: Option<i64>,
+    pub started_at: String,
+    pub ended_at: Option<String>,
+    pub cost_usd: f64,
+    pub tokens: i64,
+    pub log: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct Checkpoint {
+    pub step_name: String,
+    /// true = Approve, false = Request changes, null = unknown/legacy.
+    pub approved: Option<bool>,
+    pub text: String,
+}
+
+/// Assemble a session's facts from the DB. Used by the `.loop/session.json`
+/// writer and the `sessions_facts` MCP tool, so both stay in sync. (#31)
+pub(crate) fn session_facts(conn: &Connection, id: &str) -> Result<SessionFacts, String> {
+    let (title, status, working_dir, started_at, ended_at, snapshot_json, run_vars_json, cost_usd, tokens) =
+        conn.query_row(
+            "SELECT title, status, working_dir, started_at, ended_at,
+                    pipeline_snapshot_json, run_vars_json, cost_usd, tokens
+             FROM sessions WHERE id = ?1",
+            params![id],
+            |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, f64>(7)?,
+                    row.get::<_, i64>(8)?,
+                ))
+            },
+        )
+        .map_err(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => format!("Session '{id}' not found"),
+            other => other.to_string(),
+        })?;
+
+    let name = serde_json::from_str::<PipelineDefinition>(&snapshot_json)
+        .map(|d| d.name)
+        .unwrap_or_else(|_| "(unknown)".into());
+    let task = run_vars_json
+        .as_deref()
+        .and_then(|j| serde_json::from_str::<std::collections::BTreeMap<String, String>>(j).ok())
+        .and_then(|m| m.get("task").cloned())
+        .map(|t| t.lines().next().unwrap_or("").trim().to_string())
+        .filter(|t| !t.is_empty());
+    let branch = working_dir.as_deref().and_then(|d| {
+        let base = std::path::Path::new(d).file_name()?.to_str()?;
+        (base.len() >= 32).then(|| format!("loop/{}", &base[..8]))
+    });
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT step_index, name, kind, iteration, status, exit_code,
+                    started_at, ended_at, cost_usd, tokens, log_path, note
+             FROM step_runs WHERE session_id = ?1 ORDER BY started_at ASC",
+        )
+        .map_err(|e| e.to_string())?;
+    let mut steps = Vec::new();
+    let mut checkpoints = Vec::new();
+    let rows = stmt
+        .query_map(params![id], |row| {
+            let name: String = row.get(1)?;
+            let note: Option<String> = row.get(11)?;
+            if let Some(n) = note.as_deref() {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(n) {
+                    checkpoints.push(Checkpoint {
+                        step_name: name.clone(),
+                        approved: v.get("approved").and_then(serde_json::Value::as_bool),
+                        text: v.get("text").and_then(serde_json::Value::as_str).unwrap_or("").to_string(),
+                    });
+                }
+            }
+            Ok(StepFact {
+                step_index: row.get(0)?,
+                name,
+                kind: row.get(2)?,
+                round: row.get(3)?,
+                status: row.get(4)?,
+                exit_code: row.get(5)?,
+                started_at: row.get(6)?,
+                ended_at: row.get(7)?,
+                cost_usd: row.get(8)?,
+                tokens: row.get(9)?,
+                log: row.get(10)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    for r in rows {
+        steps.push(r.map_err(|e| e.to_string())?);
+    }
+
+    Ok(SessionFacts {
+        schema: FACTS_SCHEMA,
+        session_id: id.to_string(),
+        name,
+        title,
+        task,
+        branch,
+        status,
+        working_dir,
+        started_at,
+        ended_at,
+        cost_usd,
+        tokens,
+        steps,
+        checkpoints,
+    })
+}
+
 pub(crate) fn set_agent_session_id(
     conn: &Connection,
     session_id: &str,
@@ -753,6 +919,35 @@ mod tests {
         assert_eq!(detail.step_runs[0].status, "passed");
         assert_eq!(detail.step_runs[0].exit_code, Some(0));
         assert_eq!(log_path_of(&conn, &run).unwrap().as_deref(), Some("/tmp/x.log"));
+    }
+
+    #[test]
+    fn facts_expose_steps_and_checkpoints() {
+        let conn = mem();
+        let sid = create_session(&conn, None, &snapshot(), Some("/tmp")).unwrap();
+        let build = start_step_run(&conn, &sid, 0, 0, "build", "command", "sx").unwrap();
+        finish_step_run(&conn, &build, "passed", Some(0), Some("/tmp/x.log"), 0.02, 1500).unwrap();
+        // A checkpoint where the dev requested changes with feedback.
+        let wait = start_step_run(&conn, &sid, 1, 0, "review", "wait", "sw").unwrap();
+        set_step_note(&conn, &wait, Some(false), "tighten the error message").unwrap();
+        finish_step_run(&conn, &wait, "failed", None, None, 0.0, 0).unwrap();
+        finish_session(&conn, &sid, "completed").unwrap();
+
+        let f = session_facts(&conn, &sid).unwrap();
+        assert_eq!(f.schema, FACTS_SCHEMA);
+        assert_eq!(f.session_id, sid);
+        assert_eq!(f.name, "demo");
+        assert_eq!(f.status, "completed");
+        assert_eq!(f.steps.len(), 2);
+        assert_eq!(f.steps[0].name, "build");
+        assert_eq!(f.steps[0].log.as_deref(), Some("/tmp/x.log"));
+        assert!((f.cost_usd - 0.02).abs() < 1e-9);
+        assert_eq!(f.checkpoints.len(), 1);
+        assert_eq!(f.checkpoints[0].approved, Some(false));
+        assert_eq!(f.checkpoints[0].text, "tighten the error message");
+
+        // It serialises (the file + MCP contract).
+        assert!(serde_json::to_string(&f).unwrap().contains("\"checkpoints\""));
     }
 
     #[test]

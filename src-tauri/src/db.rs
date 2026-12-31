@@ -181,6 +181,12 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE sessions ADD COLUMN title TEXT;
     "#,
+    // v13: keep what the developer typed at a `wait` checkpoint (plus whether it
+    // was Approve or Request changes), as JSON `{approved,text}`, so later steps
+    // and the facts file can see the checkpoint history. (#31)
+    r#"
+    ALTER TABLE step_runs ADD COLUMN note TEXT;
+    "#,
 ];
 
 /// Open the database, enable foreign keys, and apply any pending migrations.

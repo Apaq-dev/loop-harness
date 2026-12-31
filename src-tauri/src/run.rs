@@ -176,7 +176,7 @@ pub fn stop_session(app: AppHandle, session_id: String) -> Result<String, String
     }
 }
 use crate::model::{
-    GateSource, LoopStep, ParallelStep, PipelineDefinition, Step, StepKind, Termination,
+    CommandStep, GateSource, LoopStep, ParallelStep, PipelineDefinition, Step, StepKind, Termination,
 };
 use crate::{pipeline, session};
 
@@ -318,6 +318,45 @@ fn budget_exceeded(term: &Termination, elapsed_secs: u64, cost: f64, tokens: u64
 /// Run one leaf step (command/gate/agent). Creates + finishes its own step_run
 /// row and emits running/final `run:step` events. `agent_run` must be provided
 /// for agent steps (the caller owns session/prompt decisions).
+/// Identity a leaf step can read from its environment: which session/step/round
+/// it belongs to, and the app data dir. Lets a gate find its session without
+/// guessing from the worktree path or opening the DB. (#31)
+fn loop_env(ctx: &Ctx<'_>, step: &Step, iteration: i64) -> Vec<(String, String)> {
+    let mut v = vec![
+        ("LOOP_SESSION_ID".to_string(), ctx.session_id.to_string()),
+        ("LOOP_STEP_NAME".to_string(), step.name.clone()),
+        ("LOOP_ROUND".to_string(), iteration.to_string()),
+    ];
+    if let Some(app_dir) = ctx.sessions_dir.parent() {
+        v.push(("LOOP_APP_DIR".to_string(), app_dir.to_string_lossy().into_owned()));
+    }
+    v
+}
+
+/// A command step with the `LOOP_*` identity folded into its env (authoritative,
+/// so a recipe can't shadow it). (#31)
+fn with_loop_env(cmd: &CommandStep, env: &[(String, String)]) -> CommandStep {
+    let mut c = cmd.clone();
+    for (k, v) in env {
+        c.env.insert(k.clone(), v.clone());
+    }
+    c
+}
+
+/// Rewrite `.loop/session.json` from the DB so a later step (or the agent) can
+/// read the session's own facts without touching the internal schema. Best
+/// effort — never fails a step. (#31)
+fn write_session_facts(ctx: &Ctx<'_>) {
+    let facts = with_conn(ctx.app, |c| session::session_facts(c, ctx.session_id));
+    if let Ok(facts) = facts {
+        if let Ok(json) = serde_json::to_string_pretty(&facts) {
+            let dir = ctx.default_cwd.join(".loop");
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(dir.join("session.json"), json);
+        }
+    }
+}
+
 async fn exec_step(
     ctx: &Ctx<'_>,
     step: &Step,
@@ -342,10 +381,13 @@ async fn exec_step(
     };
     let mut exit_code: Option<i32> = None;
     let mut log_ref: Option<String> = None;
+    // (#31) Identity every leaf step can read from its environment.
+    let lenv = loop_env(ctx, step, iteration);
 
     match &step.kind {
         StepKind::Command(cmd) => {
-            let o = executor::run_command(ctx.app, ctx.session_id, &step_run_id, cmd, ctx.default_cwd, &log_path)
+            let cmd = with_loop_env(cmd, &lenv);
+            let o = executor::run_command(ctx.app, ctx.session_id, &step_run_id, &cmd, ctx.default_cwd, &log_path)
                 .await
                 .map_err(|e| e.to_string())?;
             outcome.status = pass_fail(o.passed);
@@ -355,7 +397,8 @@ async fn exec_step(
         }
         StepKind::Gate(g) => match &g.source {
             GateSource::Command(cmd) => {
-                let o = executor::run_command(ctx.app, ctx.session_id, &step_run_id, cmd, ctx.default_cwd, &log_path)
+                let cmd = with_loop_env(cmd, &lenv);
+                let o = executor::run_command(ctx.app, ctx.session_id, &step_run_id, &cmd, ctx.default_cwd, &log_path)
                     .await
                     .map_err(|e| e.to_string())?;
                 outcome.status = pass_fail(o.passed);
@@ -445,6 +488,7 @@ async fn exec_step(
                     &log_path,
                     run,
                     kn_text.as_deref(),
+                    &lenv,
                 )
                 .await
                 .map_err(|e| e.to_string())?;
@@ -512,6 +556,11 @@ async fn exec_step(
                         *gv = text;
                     }
                 }
+                // (#31) Keep what the dev typed + their decision on this step run.
+                let note = guidance_text.clone().unwrap_or_default();
+                let _ = with_conn(ctx.app, |c| {
+                    session::set_step_note(c, &step_run_id, Some(approved), &note)
+                });
                 with_conn(ctx.app, |c| session::set_status(c, ctx.session_id, "running"))?;
                 emit_status(ctx.app, ctx.session_id, "running");
                 // Approve → the wait passes. Request-changes → it "fails" with the
@@ -553,6 +602,10 @@ async fn exec_step(
             let _ = with_conn(ctx.app, |c| session::set_title(c, ctx.session_id, &t));
         }
     }
+
+    // (#31) Refresh the session facts file now this step is recorded, so the
+    // next step (or the agent) reads an up-to-date `.loop/session.json`.
+    write_session_facts(ctx);
 
     Ok(outcome)
 }
@@ -993,6 +1046,10 @@ async fn drive(
         project: &project,
         guidance: guidance.as_ref(),
     };
+
+    // (#31) Seed `.loop/session.json` before the first step so an opening agent
+    // step can already read the session's facts; exec_step refreshes it after.
+    write_session_facts(&ctx);
 
     let mut overall_ok = true;
     let mut cancelled = false;

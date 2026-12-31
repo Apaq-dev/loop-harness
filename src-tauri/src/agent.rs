@@ -467,6 +467,7 @@ pub async fn run_agent(
     log_path: &Path,
     run: &AgentRun<'_>,
     knowledge: Option<&str>,
+    extra_env: &[(String, String)],
 ) -> std::io::Result<AgentOutcome> {
     let claude_session = run.claude_session.to_string();
     // Combine the role's system prompt with any injected project knowledge.
@@ -496,6 +497,7 @@ pub async fn run_agent(
         let mut c = TokioCommand::new("claude");
         c.args(&args).current_dir(&cwd);
         c.env_remove("ANTHROPIC_API_KEY"); // force subscription/OAuth billing
+        c.envs(extra_env.iter().map(|(k, v)| (k.as_str(), v.as_str()))); // (#31) LOOP_* identity
         c.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

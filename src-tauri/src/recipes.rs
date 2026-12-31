@@ -254,6 +254,17 @@ runs it. State lives on disk, not in memory.
   passed) with its content shown in the log. Use it when the loop can't succeed.
 - `.loop/base.txt` — written by the engine: the session's base commit, so a
   scope-guard gate can `git diff` against it (catching new + committed files too). A step may overwrite it to move the diff base (e.g. after switching the worktree to the target branch) — it is re-read at every diff capture.
+- `.loop/title.txt` — if a step writes it, its first line becomes the session's
+  title (shown instead of the loop name in the Sessions list).
+- `.loop/session.json` — written by the engine and refreshed after every step:
+  the session's own facts. A step can read it (no DB client needed) for a
+  retrospective, report, or cost check. Shape: `session_id`, `name`, `title`,
+  `task`, `branch`, `status`, `cost_usd`, `tokens`, `steps[]` (each: `name`,
+  `kind`, `round`, `status`, `exit_code`, `cost_usd`, `tokens`, `log` path),
+  `checkpoints[]` (`step_name`, `approved`, `text`), and a `schema` version.
+  Every gate/agent step also gets `LOOP_SESSION_ID`, `LOOP_STEP_NAME`,
+  `LOOP_ROUND` and `LOOP_APP_DIR` in its environment. (The `sessions_facts`
+  MCP tool returns the same JSON for driving a session from outside.)
 - `.loop/artifacts/` — any file a step drops here is shown in the session's
   **Artifacts** tab, rendered by type: `.md`, `.html` (sandboxed — no scripts),
   `.svg`/`.png`/`.jpg`, `.json`, `.txt`, and **`.chart.json`** (a built-in

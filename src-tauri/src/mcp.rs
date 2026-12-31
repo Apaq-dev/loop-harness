@@ -106,6 +106,7 @@ fn tool_specs() -> Value {
         { "name": "sessions_stop", "description": "Stop a running session.", "inputSchema": obj(json!({ "id": { "type": "string" } }), &["id"]) },
         { "name": "sessions_resume", "description": "Resume an interrupted session from where it stopped.", "inputSchema": obj(json!({ "id": { "type": "string" } }), &["id"]) },
         { "name": "sessions_rename", "description": "Set a session's title (empty reverts to the default). A recipe can also set it mid-run via .loop/title.txt.", "inputSchema": obj(json!({ "id": { "type": "string" }, "title": { "type": "string" } }), &["id"]) },
+        { "name": "sessions_facts", "description": "Get a session's facts as JSON: status, cost/tokens, every step run (name, kind, round, status, exit, cost, log path), and the checkpoint history. The same contract a step reads from .loop/session.json in its worktree.", "inputSchema": obj(json!({ "id": { "type": "string" } }), &["id"]) },
         { "name": "experts_list", "description": "List the agent experts (reusable personas; a recipe role with a matching id inherits the expert's prompt + memory).", "inputSchema": obj(json!({}), &[]) },
         { "name": "experts_save", "description": "Create or update an expert persona. Use an 'id' that matches the recipe role it should back (e.g. monolith-coder).", "inputSchema": obj(json!({ "id": { "type": "string" }, "name": { "type": "string" }, "system_prompt": { "type": "string" }, "model": { "type": "string" }, "permission": { "type": "string", "description": "default|acceptEdits|plan|bypassPermissions" }, "domain": { "type": "string" }, "mcp": { "type": "array", "description": "Default MCP server names a matching role inherits when it omits mcp:" } }), &["name"]) },
         { "name": "experts_delete", "description": "Delete an expert by id.", "inputSchema": obj(json!({ "id": { "type": "string" } }), &["id"]) },
@@ -156,6 +157,13 @@ async fn call_tool(st: &McpState, params: Option<&Value>) -> Result<Value, Strin
         "sessions_rename" => {
             session::rename_session(st.app.state::<Db>(), s("id").ok_or("id required")?, s("title").unwrap_or_default())?;
             Ok("Renamed.".into())
+        }
+        "sessions_facts" => {
+            let id = s("id").ok_or("id required")?;
+            let db = st.app.state::<Db>();
+            let conn = db.0.lock().map_err(|e| e.to_string())?;
+            let facts = session::session_facts(&conn, &id)?;
+            serde_json::to_string_pretty(&facts).map_err(|e| e.to_string())
         }
         "experts_list" => experts_list(st),
         "experts_save" => experts_save(st, &args),
