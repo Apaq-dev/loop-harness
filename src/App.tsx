@@ -152,7 +152,7 @@ function App() {
         {PRIMARY.map(railBtn)}
         <div className="rail-divider" />
         {SECONDARY.map(railBtn)}
-        <span className="rail-spacer" />
+        <div className="rail-divider" />
         <button
           className={`rail-btn ${view === "settings" ? "on" : ""}`}
           onClick={() => setView("settings")}
@@ -161,6 +161,7 @@ function App() {
           <span className="rail-icon"><Icon name="gear" /></span>
           <span className="rail-label">Settings</span>
         </button>
+        <span className="rail-spacer" />
       </nav>
 
       <header className="topbar">
