@@ -170,6 +170,7 @@ function NewSessionPanel({
 function Grid({ onOpen }: { onOpen: (m: Mode) => void }) {
   const [list, setList] = useState<SessionSummary[]>([]);
   const [dense, setDense] = useState(() => localStorage.getItem("lh_dense") === "1");
+  const [confirmDel, setConfirmDel] = useState<string | null>(null);
 
   function toggleDense() {
     setDense((d) => {
@@ -203,6 +204,7 @@ function Grid({ onOpen }: { onOpen: (m: Mode) => void }) {
 
   async function del(e: React.MouseEvent, id: string) {
     e.stopPropagation();
+    setConfirmDel(null);
     // Delete now also removes the worktree + on-disk logs/diffs. The backend
     // refuses a live session; we also hide the button for those (below).
     try {
@@ -229,8 +231,23 @@ function Grid({ onOpen }: { onOpen: (m: Mode) => void }) {
           </span>
           <span className="spacer" />
           <span className={`chip chip-${s.status}`}>{statusLabel(s)}</span>
-          {s.status !== "running" && s.status !== "waiting" && (
-            <button className="iconbtn scard-del" title="delete session + worktree" onClick={(e) => del(e, s.id)}>✕</button>
+          {confirmDel === s.id ? (
+            <span className="row" style={{ gap: 4 }}>
+              <button className="iconbtn" title="confirm delete" onClick={(e) => { e.stopPropagation(); setConfirmDel(null); del(e, s.id); }}>✓ delete</button>
+              <button className="iconbtn" onClick={(e) => { e.stopPropagation(); setConfirmDel(null); }}>cancel</button>
+            </span>
+          ) : (
+            <button
+              className="iconbtn scard-del"
+              title={s.status === "running" || s.status === "waiting" ? "stop & delete" : "delete session + worktree"}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (s.status === "running" || s.status === "waiting") setConfirmDel(s.id);
+                else del(e, s.id);
+              }}
+            >
+              ✕
+            </button>
           )}
         </div>
         <div className="scard-title">{s.name || "(untitled)"}</div>

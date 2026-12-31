@@ -133,16 +133,47 @@ fn effective_vars(cwd: &Path, launch: &BTreeMap<String, String>) -> BTreeMap<Str
     m
 }
 
-/// Request cooperative cancellation of a running session. The active step
-/// finishes, then the run stops and is marked `cancelled`.
+/// Request cancellation of a session and report what will happen. A running step
+/// stops after it finishes; a session paused at a `wait` is woken and ends
+/// `cancelled`; a session with no live run in this process (e.g. left over from a
+/// previous launch) is marked `cancelled` directly. (#32)
 #[tauri::command]
-pub fn stop_session(app: AppHandle, session_id: String) -> Result<(), String> {
-    let reg = app.state::<Cancels>();
-    let map = reg.0.lock().map_err(|e| e.to_string())?;
-    if let Some(flag) = map.get(&session_id) {
-        flag.store(true, Ordering::Relaxed);
+pub fn stop_session(app: AppHandle, session_id: String) -> Result<String, String> {
+    let cancels = app.state::<Cancels>();
+    let had_flag = {
+        let map = cancels.0.lock().map_err(|e| e.to_string())?;
+        match map.get(&session_id) {
+            Some(flag) => {
+                flag.store(true, Ordering::Relaxed);
+                true
+            }
+            None => false,
+        }
+    };
+    // Wake a checkpoint so the wait observes the cancel and ends.
+    let waits = app.state::<Waits>();
+    let at_checkpoint = {
+        let w = waits.0.lock().map_err(|e| e.to_string())?;
+        match w.get(&session_id) {
+            Some(sig) => {
+                sig.notify.notify_one();
+                true
+            }
+            None => false,
+        }
+    };
+    if had_flag {
+        Ok(if at_checkpoint {
+            "Stopping the checkpoint…".into()
+        } else {
+            "Will stop after the current step.".into()
+        })
+    } else {
+        // No live run here — unstick it so it can be deleted.
+        with_conn(&app, |c| session::set_status(c, &session_id, "cancelled"))?;
+        emit_status(&app, &session_id, "cancelled");
+        Ok("Not running in this app session — marked cancelled.".into())
     }
-    Ok(())
 }
 use crate::model::{
     GateSource, LoopStep, ParallelStep, PipelineDefinition, Step, StepKind, Termination,
@@ -461,28 +492,36 @@ async fn exec_step(
 
             sig.notify.notified().await;
 
-            let guidance_text = sig.guidance.lock().ok().and_then(|mut g| g.take());
-            let approved = sig.approved.lock().ok().and_then(|a| *a).unwrap_or(true);
-            if let Some(text) = guidance_text.clone() {
-                if let Ok(mut gv) = ctx.guidance.lock() {
-                    *gv = text;
-                }
-            }
             ctx.app
                 .state::<Waits>()
                 .0
                 .lock()
                 .map_err(|e| e.to_string())?
                 .remove(ctx.session_id);
-            with_conn(ctx.app, |c| session::set_status(c, ctx.session_id, "running"))?;
-            emit_status(ctx.app, ctx.session_id, "running");
-            // Approve → the wait passes (proceed). Request-changes → it "fails" with
-            // the feedback as output, so a loop phase re-runs its agent to revise. (#wait)
-            if approved {
-                outcome.status = "passed".into();
-            } else {
+
+            // (#32) Woken by stop_session → end the checkpoint without approving.
+            // drive's cancel check then marks the session cancelled; no later step
+            // runs. Otherwise apply the dev's decision.
+            if ctx.cancel.load(Ordering::Relaxed) {
                 outcome.status = "failed".into();
-                outcome.captured = guidance_text.unwrap_or_else(|| "Please revise.".into());
+            } else {
+                let guidance_text = sig.guidance.lock().ok().and_then(|mut g| g.take());
+                let approved = sig.approved.lock().ok().and_then(|a| *a).unwrap_or(true);
+                if let Some(text) = guidance_text.clone() {
+                    if let Ok(mut gv) = ctx.guidance.lock() {
+                        *gv = text;
+                    }
+                }
+                with_conn(ctx.app, |c| session::set_status(c, ctx.session_id, "running"))?;
+                emit_status(ctx.app, ctx.session_id, "running");
+                // Approve → the wait passes. Request-changes → it "fails" with the
+                // feedback as output, so a loop phase re-runs its agent to revise.
+                if approved {
+                    outcome.status = "passed".into();
+                } else {
+                    outcome.status = "failed".into();
+                    outcome.captured = guidance_text.unwrap_or_else(|| "Please revise.".into());
+                }
             }
         }
         // Containers (loop/parallel) are run by exec_loop/exec_parallel, not here.

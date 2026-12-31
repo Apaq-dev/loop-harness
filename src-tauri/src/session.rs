@@ -531,22 +531,41 @@ fn status_and_wd(conn: &Connection, id: &str) -> Result<(String, Option<String>)
 }
 
 /// Delete a session: its worktree + branch, its on-disk logs/diffs/artifacts, and
-/// its DB rows (step_runs + artifacts cascade). Refuses while the session is
-/// live, so a running worktree isn't pulled out from under it. (#2)
+/// its DB rows (step_runs + artifacts cascade). A live session is stopped first
+/// (cancel + wake any checkpoint), then removed once it settles. (#2/#32)
 #[tauri::command]
-pub fn delete_session(
+pub async fn delete_session(
     app: tauri::AppHandle,
     state: tauri::State<'_, Db>,
     id: String,
 ) -> Result<(), String> {
     use tauri::Manager;
-    let (status, working_dir) = {
+    let mut status = {
         let conn = state.0.lock().map_err(|e| e.to_string())?;
-        status_and_wd(&conn, &id)?
+        status_and_wd(&conn, &id)?.0
     };
     if status == "running" || status == "waiting" {
-        return Err("Stop the session before deleting it.".into());
+        // Auto-stop, then wait for it to settle (a checkpoint ends promptly; a
+        // long running step may not — then ask to retry).
+        let _ = crate::run::stop_session(app.clone(), id.clone());
+        for _ in 0..40 {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            status = {
+                let conn = state.0.lock().map_err(|e| e.to_string())?;
+                status_and_wd(&conn, &id)?.0
+            };
+            if status != "running" && status != "waiting" {
+                break;
+            }
+        }
+        if status == "running" || status == "waiting" {
+            return Err("Couldn't stop it in time (mid-step) — try delete again in a moment.".into());
+        }
     }
+    let working_dir = {
+        let conn = state.0.lock().map_err(|e| e.to_string())?;
+        status_and_wd(&conn, &id)?.1
+    };
     if let Some(d) = working_dir.as_deref() {
         let p = std::path::Path::new(d);
         if crate::git::is_repo(p) {
