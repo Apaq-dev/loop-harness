@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { api, type ArtifactRecord, type SessionDetail, type SessionSummary, type StatusEvent } from "./api";
 import { SessionGraph } from "./SessionGraph";
 import { WorktreeBar } from "./WorktreeBar";
+import { classifyLogLine, LOG_KIND_CLASS } from "./logfmt";
 import type { Step as StepT } from "./types";
 
 const FILTERS = ["all", "running", "completed", "failed", "cancelled", "interrupted"] as const;
@@ -691,6 +692,25 @@ function DiffFileRow({ file, workingDir }: { file: DiffFile; workingDir?: string
 function StepRunRow({ run }: { run: { id: string; name: string; kind: string; status: string; exit_code: number | null; started_at: string; ended_at: string | null; iteration: number } }) {
   const [open, setOpen] = useState(false);
   const [log, setLog] = useState<string>("");
+  const [detailed, setDetailed] = useState(() => localStorage.getItem("lh_log_detail") !== "0");
+
+  function toggleDetail(e: React.MouseEvent) {
+    e.stopPropagation();
+    setDetailed((d) => {
+      localStorage.setItem("lh_log_detail", d ? "0" : "1");
+      return !d;
+    });
+  }
+
+  const shown = useMemo(() => {
+    const out: { text: string; cls: string }[] = [];
+    for (const raw of log.split("\n")) {
+      const c = classifyLogLine(raw);
+      if (!detailed && c.detail) continue;
+      out.push({ text: c.text, cls: LOG_KIND_CLASS[c.kind] });
+    }
+    return out;
+  }, [log, detailed]);
 
   async function toggle() {
     const next = !open;
@@ -723,9 +743,20 @@ function StepRunRow({ run }: { run: { id: string; name: string; kind: string; st
           {run.status}
           {run.exit_code != null && run.status === "failed" ? ` (${run.exit_code})` : ""}
         </span>
+        {open && (
+          <button className="iconbtn" title={detailed ? "Hide tool-result detail" : "Show tool-result detail"} onClick={toggleDetail}>
+            {detailed ? "Compact" : "Detailed"}
+          </button>
+        )}
         <span>{open ? "▾" : "▸"}</span>
       </div>
-      {open && <pre className="runlog">{log}</pre>}
+      {open && (
+        <pre className="runlog">
+          {shown.map((l, i) => (
+            <span key={i} className={`ll ${l.cls}`}>{l.text}{"\n"}</span>
+          ))}
+        </pre>
+      )}
     </div>
   );
 }

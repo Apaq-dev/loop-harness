@@ -419,7 +419,10 @@ table.fleet tbody tr:hover { background: var(--panel-hover); }
   font-family: var(--mono); font-size: 12px; line-height: 1.55; background: var(--code-bg);
   color: var(--code-text); padding: 12px; max-height: 320px; overflow: auto; white-space: pre-wrap; word-break: break-word;
 }
-.live-line { opacity: 0.85; }
+.live-line { opacity: 0.85; white-space: pre-wrap; }
+.ll-err { color: var(--danger, #f85149); opacity: 1; }
+.ll-detail { color: var(--text-muted); opacity: 0.8; }
+.ll-muted { color: var(--text-faint); opacity: 0.75; }
 .live-think { color: #9aa3b2; font-style: italic; white-space: pre-wrap; margin: 4px 0; }
 .live-stream { color: var(--code-text); white-space: pre-wrap; }
 

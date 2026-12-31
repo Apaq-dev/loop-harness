@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import type { LogEvent, RunStream, StepEvent } from "./api";
+import { classifyLogLine, LOG_KIND_CLASS } from "./logfmt";
 
 const MAX_LINES = 400;
 
@@ -14,6 +15,7 @@ export function LiveActivity({ sessionId }: { sessionId: string }) {
   const [lines, setLines] = useState<string[]>([]);
   const [text, setText] = useState(""); // streaming assistant text
   const [thinking, setThinking] = useState(""); // streaming reasoning
+  const [detailed, setDetailed] = useState(() => localStorage.getItem("lh_log_detail") !== "0");
   const endRef = useRef<HTMLDivElement>(null);
   const sidRef = useRef(sessionId);
   sidRef.current = sessionId;
@@ -55,9 +57,30 @@ export function LiveActivity({ sessionId }: { sessionId: string }) {
     return () => subs.forEach((s) => s.then((f) => f()));
   }, []);
 
+  function toggleDetail() {
+    setDetailed((d) => {
+      localStorage.setItem("lh_log_detail", d ? "0" : "1");
+      return !d;
+    });
+  }
+
+  // Split each emitted entry into physical lines, classify, and (in compact
+  // mode) drop the verbose tool-result detail. (#35)
+  const rendered = useMemo(() => {
+    const out: { text: string; cls: string }[] = [];
+    for (const entry of lines) {
+      for (const raw of entry.split("\n")) {
+        const c = classifyLogLine(raw);
+        if (!detailed && c.detail) continue;
+        out.push({ text: c.text, cls: LOG_KIND_CLASS[c.kind] });
+      }
+    }
+    return out;
+  }, [lines, detailed]);
+
   useEffect(() => {
     endRef.current?.scrollIntoView({ block: "end" });
-  }, [lines, text, thinking]);
+  }, [rendered, text, thinking]);
 
   return (
     <div className="live">
@@ -65,10 +88,14 @@ export function LiveActivity({ sessionId }: { sessionId: string }) {
         <span className="live-dot" />
         <strong>{current ?? "starting…"}</strong>
         {iteration > 0 && <span className="muted">iteration {iteration}</span>}
+        <span className="spacer" style={{ flex: 1 }} />
+        <button className="iconbtn" title={detailed ? "Hide tool-result detail" : "Show tool-result detail"} onClick={toggleDetail}>
+          {detailed ? "Compact" : "Detailed"}
+        </button>
       </div>
       <div className="live-body">
-        {lines.map((l, i) => (
-          <div key={i} className="live-line">{l}</div>
+        {rendered.map((l, i) => (
+          <div key={i} className={`live-line ${l.cls}`}>{l.text}</div>
         ))}
         {thinking && <div className="live-think">{thinking}</div>}
         {text && <div className="live-stream">{text}▌</div>}

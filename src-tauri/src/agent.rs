@@ -147,10 +147,7 @@ fn humanize(v: &Value) -> Option<(&'static str, String)> {
                             }
                         }
                     }
-                    Some("tool_use") => {
-                        let name = c.get("name").and_then(Value::as_str).unwrap_or("tool");
-                        parts.push(format!("⚙ {name}"));
-                    }
+                    Some("tool_use") => parts.push(tool_use_line(c)),
                     _ => {}
                 }
             }
@@ -158,6 +155,27 @@ fn humanize(v: &Value) -> Option<(&'static str, String)> {
                 None
             } else {
                 Some(("assistant", parts.join("\n")))
+            }
+        }
+        // Tool results come back as `user` messages carrying `tool_result`
+        // blocks — show the first few lines under the call that produced them,
+        // flagged as an error on refusal/failure. (#35)
+        "user" => {
+            let content = v.get("message")?.get("content")?.as_array()?;
+            let mut parts = Vec::new();
+            let mut any_error = false;
+            for c in content {
+                if c.get("type").and_then(Value::as_str) == Some("tool_result") {
+                    if let Some((text, is_error)) = tool_result_lines(c) {
+                        any_error |= is_error;
+                        parts.push(text);
+                    }
+                }
+            }
+            if parts.is_empty() {
+                None
+            } else {
+                Some((if any_error { "error" } else { "result" }, parts.join("\n")))
             }
         }
         "result" => {
@@ -171,6 +189,115 @@ fn humanize(v: &Value) -> Option<(&'static str, String)> {
         }
         _ => None,
     }
+}
+
+/// Truncate to `n` characters (by char, not byte), adding an ellipsis. (#35)
+fn truncate(s: &str, n: usize) -> String {
+    let s = s.trim();
+    if s.chars().count() > n {
+        let head: String = s.chars().take(n).collect();
+        format!("{head}…")
+    } else {
+        s.to_string()
+    }
+}
+
+/// One compact line describing a `tool_use` block and its main input. (#35)
+fn tool_use_line(c: &Value) -> String {
+    let name = c.get("name").and_then(Value::as_str).unwrap_or("tool");
+    // `mcp__<server>__<tool>` → "mcp <tool>" for readability.
+    let label = match name.strip_prefix("mcp__") {
+        Some(rest) => format!("mcp {}", rest.rsplit("__").next().unwrap_or(rest)),
+        None => name.to_string(),
+    };
+    match tool_detail(name, c.get("input")) {
+        Some(d) if !d.is_empty() => format!("⚙ {label}: {d}"),
+        _ => format!("⚙ {label}"),
+    }
+}
+
+/// The salient input for a tool call — command, path, pattern, etc. (#35)
+fn tool_detail(name: &str, input: Option<&Value>) -> Option<String> {
+    let input = input?;
+    let s = |k: &str| input.get(k).and_then(Value::as_str);
+    let d = match name {
+        "Bash" => truncate(s("command")?.lines().next().unwrap_or(""), 160),
+        "Edit" | "Write" | "Read" | "NotebookEdit" => s("file_path")?.to_string(),
+        "Grep" => match s("path") {
+            Some(p) => format!("\"{}\" in {p}", s("pattern")?),
+            None => format!("\"{}\"", s("pattern")?),
+        },
+        "Glob" => s("pattern")?.to_string(),
+        "WebFetch" => s("url")?.to_string(),
+        "WebSearch" => s("query")?.to_string(),
+        "Task" => s("description").unwrap_or("").to_string(),
+        "TodoWrite" => {
+            let n = input
+                .get("todos")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            format!("{n} todos")
+        }
+        _ => truncate(&compact_args(input), 160),
+    };
+    Some(d)
+}
+
+/// `{k: v, …}` rendering of an input object, for unknown / MCP tools. (#35)
+fn compact_args(input: &Value) -> String {
+    match input.as_object() {
+        Some(map) if !map.is_empty() => {
+            let parts: Vec<String> = map
+                .iter()
+                .take(4)
+                .map(|(k, v)| {
+                    let vs = match v {
+                        Value::String(s) => truncate(s, 40),
+                        other => truncate(&other.to_string(), 40),
+                    };
+                    format!("{k}: {vs}")
+                })
+                .collect();
+            format!("{{{}}}", parts.join(", "))
+        }
+        _ => String::new(),
+    }
+}
+
+const RESULT_MAX_LINES: usize = 5;
+const RESULT_LINE_CAP: usize = 200;
+
+/// Render a `tool_result` block as a few indented lines; `(text, is_error)`. (#35)
+fn tool_result_lines(c: &Value) -> Option<(String, bool)> {
+    let is_error = c.get("is_error").and_then(Value::as_bool).unwrap_or(false);
+    let raw = match c.get("content") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(a)) => a
+            .iter()
+            .filter_map(|b| {
+                (b.get("type").and_then(Value::as_str) == Some("text"))
+                    .then(|| b.get("text").and_then(Value::as_str))
+                    .flatten()
+                    .map(str::to_string)
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    };
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Some(("↳ (no output)".to_string(), is_error));
+    }
+    let total = raw.lines().count();
+    let mut lines: Vec<String> = raw
+        .lines()
+        .take(RESULT_MAX_LINES)
+        .map(|l| format!("↳ {}", truncate(l, RESULT_LINE_CAP)))
+        .collect();
+    if total > RESULT_MAX_LINES {
+        lines.push(format!("↳ … +{} more lines", total - RESULT_MAX_LINES));
+    }
+    Some((lines.join("\n"), is_error))
 }
 
 /// Extract a live partial delta (streamed token text or reasoning) from a
@@ -577,12 +704,43 @@ mod tests {
             "type": "assistant",
             "message": { "content": [
                 { "type": "text", "text": "hello" },
-                { "type": "tool_use", "name": "Edit" }
+                { "type": "tool_use", "name": "Edit", "input": { "file_path": "src/a.rs" } },
+                { "type": "tool_use", "name": "Bash", "input": { "command": "npm test\n--x" } }
             ] }
         });
         let (k, t) = humanize(&assistant).unwrap();
         assert_eq!(k, "assistant");
-        assert!(t.contains("hello") && t.contains("⚙ Edit"));
+        assert!(t.contains("hello"));
+        assert!(t.contains("⚙ Edit: src/a.rs"), "got: {t}");
+        assert!(t.contains("⚙ Bash: npm test"), "got: {t}");
+
+        // mcp__ tools lose their server prefix.
+        let mcp = serde_json::json!({
+            "type": "assistant",
+            "message": { "content": [
+                { "type": "tool_use", "name": "mcp__loop__sessions_list", "input": { "status": "running" } }
+            ] }
+        });
+        assert!(humanize(&mcp).unwrap().1.starts_with("⚙ mcp sessions_list:"));
+
+        // tool_result arrives as a `user` message; errors are flagged, output trimmed to a few lines.
+        let ok_res = serde_json::json!({
+            "type": "user",
+            "message": { "content": [
+                { "type": "tool_result", "content": "2 passed\n1 failed\na\nb\nc\nd\ne", "is_error": false }
+            ] }
+        });
+        let (k, t) = humanize(&ok_res).unwrap();
+        assert_eq!(k, "result");
+        assert!(t.contains("↳ 2 passed") && t.contains("+2 more lines"), "got: {t}");
+
+        let err_res = serde_json::json!({
+            "type": "user",
+            "message": { "content": [
+                { "type": "tool_result", "content": [{ "type": "text", "text": "permission denied" }], "is_error": true }
+            ] }
+        });
+        assert_eq!(humanize(&err_res).unwrap().0, "error");
 
         let ok = serde_json::json!({ "type": "result", "is_error": false, "result": "done" });
         assert_eq!(humanize(&ok).unwrap().0, "result");
