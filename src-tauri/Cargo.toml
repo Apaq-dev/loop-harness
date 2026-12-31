@@ -1,6 +1,6 @@
 [package]
 name = "loop-harness"
-version = "0.4.0"
+version = "0.5.0"
 description = "Desktop app that runs an agentic software-development loop."
 authors = ["The loop-harness authors"]
 license = "AGPL-3.0-only"
