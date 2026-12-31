@@ -177,6 +177,10 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE step_runs ADD COLUMN step_id TEXT;
     "#,
+    // v12: a per-session title (rename or run-set via .loop/title.txt). (#33)
+    r#"
+    ALTER TABLE sessions ADD COLUMN title TEXT;
+    "#,
 ];
 
 /// Open the database, enable foreign keys, and apply any pending migrations.

@@ -546,6 +546,13 @@ async fn exec_step(
         crate::artifacts::capture(c, ctx.session_id, &step_run_id, ctx.default_cwd, ctx.sessions_dir);
         Ok(())
     });
+    // (#33) A step can set the session title via .loop/title.txt (first line).
+    if let Ok(t) = std::fs::read_to_string(ctx.default_cwd.join(".loop").join("title.txt")) {
+        let t = t.lines().next().unwrap_or("").trim().to_string();
+        if !t.is_empty() {
+            let _ = with_conn(ctx.app, |c| session::set_title(c, ctx.session_id, &t));
+        }
+    }
 
     Ok(outcome)
 }

@@ -105,6 +105,22 @@ pub(crate) fn set_status(conn: &Connection, session_id: &str, status: &str) -> R
     Ok(())
 }
 
+/// Set (or clear, with an empty string) a session's explicit title. (#33)
+pub(crate) fn set_title(conn: &Connection, session_id: &str, title: &str) -> Result<(), String> {
+    let t = title.trim();
+    let val: Option<&str> = if t.is_empty() { None } else { Some(t) };
+    conn.execute("UPDATE sessions SET title = ?2 WHERE id = ?1", params![session_id, val])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Rename a session (empty title reverts to the default). (#33)
+#[tauri::command]
+pub fn rename_session(state: tauri::State<'_, Db>, id: String, title: String) -> Result<(), String> {
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    set_title(&conn, &id, &title)
+}
+
 pub(crate) fn set_agent_session_id(
     conn: &Connection,
     session_id: &str,
@@ -250,6 +266,12 @@ pub struct SessionSummary {
     pub id: String,
     pub pipeline_id: Option<String>,
     pub name: String,
+    /// Explicit title (renamed or run-set via `.loop/title.txt`); overrides name.
+    pub title: Option<String>,
+    /// The task the session was launched with (first line), for display + search.
+    pub task: Option<String>,
+    /// The session worktree's branch, for display + search.
+    pub branch: Option<String>,
     pub kind: String,
     pub status: String,
     pub current_step: Option<i64>,
@@ -315,7 +337,7 @@ fn sessions(conn: &Connection) -> Result<Vec<SessionSummary>, String> {
             "SELECT s.id, s.pipeline_id, s.status, s.current_step, s.started_at, s.ended_at,
                     s.pipeline_snapshot_json, s.kind,
                     (SELECT COUNT(*) FROM step_runs r WHERE r.session_id = s.id),
-                    s.cost_usd, s.tokens
+                    s.cost_usd, s.tokens, s.title, s.run_vars_json, s.working_dir
              FROM sessions s ORDER BY s.started_at DESC",
         )
         .map_err(|e| e.to_string())?;
@@ -330,10 +352,27 @@ fn sessions(conn: &Connection) -> Result<Vec<SessionSummary>, String> {
             let current_step_name = current_step
                 .filter(|i| *i >= 0)
                 .and_then(|i| def.as_ref().and_then(|d| d.steps.get(i as usize).map(|s| s.name.clone())));
+            // Task (first line) from the launch vars; branch from the worktree dir.
+            let task = row
+                .get::<_, Option<String>>(12)?
+                .and_then(|j| serde_json::from_str::<std::collections::BTreeMap<String, String>>(&j).ok())
+                .and_then(|m| m.get("task").cloned())
+                .map(|t| t.lines().next().unwrap_or("").trim().to_string())
+                .filter(|t| !t.is_empty());
+            let branch = row.get::<_, Option<String>>(13)?.and_then(|d| {
+                std::path::Path::new(&d)
+                    .file_name()
+                    .and_then(|b| b.to_str())
+                    .filter(|b| b.len() >= 32)
+                    .map(|b| format!("loop/{}", &b[..8]))
+            });
             Ok(SessionSummary {
                 id: row.get(0)?,
                 pipeline_id: row.get(1)?,
                 name,
+                title: row.get(11)?,
+                task,
+                branch,
                 kind: row.get(7)?,
                 status: row.get(2)?,
                 current_step,

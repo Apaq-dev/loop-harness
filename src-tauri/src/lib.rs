@@ -103,6 +103,7 @@ pub fn run() {
             session::read_artifact_b64,
             session::cleanup_worktree,
             session::prune_session,
+            session::rename_session,
             kpis::global_kpis,
             updater::check_update,
             updater::install_update,

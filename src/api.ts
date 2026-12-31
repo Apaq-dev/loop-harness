@@ -66,6 +66,8 @@ export const api = {
   deleteSession: (id: string) => invoke<void>("delete_session", { id }),
   cleanupWorktree: (id: string) => invoke<void>("cleanup_worktree", { id }),
   pruneSession: (id: string) => invoke<number>("prune_session", { id }),
+  renameSession: (id: string, title: string) =>
+    invoke<void>("rename_session", { id, title }),
   globalKpis: () => invoke<GlobalKpis>("global_kpis"),
   checkUpdate: () => invoke<UpdateInfo | null>("check_update"),
   installUpdate: () => invoke<void>("install_update"),
@@ -228,6 +230,9 @@ export interface SessionSummary {
   id: string;
   pipeline_id: string | null;
   name: string;
+  title: string | null;
+  task: string | null;
+  branch: string | null;
   kind: string;
   status: string;
   current_step: number | null;

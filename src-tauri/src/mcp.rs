@@ -105,6 +105,7 @@ fn tool_specs() -> Value {
         { "name": "sessions_continue", "description": "Continue a session paused at a checkpoint. 'guidance' steers later steps; set approved=false to request changes (a loop phase re-runs its agent with the guidance as feedback).", "inputSchema": obj(json!({ "id": { "type": "string" }, "guidance": { "type": "string" }, "approved": { "type": "boolean" } }), &["id"]) },
         { "name": "sessions_stop", "description": "Stop a running session.", "inputSchema": obj(json!({ "id": { "type": "string" } }), &["id"]) },
         { "name": "sessions_resume", "description": "Resume an interrupted session from where it stopped.", "inputSchema": obj(json!({ "id": { "type": "string" } }), &["id"]) },
+        { "name": "sessions_rename", "description": "Set a session's title (empty reverts to the default). A recipe can also set it mid-run via .loop/title.txt.", "inputSchema": obj(json!({ "id": { "type": "string" }, "title": { "type": "string" } }), &["id"]) },
         { "name": "experts_list", "description": "List the agent experts (reusable personas; a recipe role with a matching id inherits the expert's prompt + memory).", "inputSchema": obj(json!({}), &[]) },
         { "name": "experts_save", "description": "Create or update an expert persona. Use an 'id' that matches the recipe role it should back (e.g. monolith-coder).", "inputSchema": obj(json!({ "id": { "type": "string" }, "name": { "type": "string" }, "system_prompt": { "type": "string" }, "model": { "type": "string" }, "permission": { "type": "string", "description": "default|acceptEdits|plan|bypassPermissions" }, "domain": { "type": "string" }, "mcp": { "type": "array", "description": "Default MCP server names a matching role inherits when it omits mcp:" } }), &["name"]) },
         { "name": "experts_delete", "description": "Delete an expert by id.", "inputSchema": obj(json!({ "id": { "type": "string" } }), &["id"]) },
@@ -151,6 +152,10 @@ async fn call_tool(st: &McpState, params: Option<&Value>) -> Result<Value, Strin
         "sessions_resume" => {
             run::resume_session(st.app.clone(), s("id").ok_or("id required")?)?;
             Ok("Resuming.".into())
+        }
+        "sessions_rename" => {
+            session::rename_session(st.app.state::<Db>(), s("id").ok_or("id required")?, s("title").unwrap_or_default())?;
+            Ok("Renamed.".into())
         }
         "experts_list" => experts_list(st),
         "experts_save" => experts_save(st, &args),
@@ -364,7 +369,11 @@ fn sessions_list(st: &McpState, status: Option<String>) -> Result<String, String
                 s.current_step.map(|i| format!("step {}/{}", i + 1, s.total_steps)).unwrap_or_default()
             });
             let cost = if s.cost_usd > 0.0 { format!(" ${:.3}", s.cost_usd) } else { String::new() };
-            format!("{} · {} · {}{} · {}", s.id, s.status, step, cost, s.name)
+            let label = s.title.clone().unwrap_or_else(|| match &s.task {
+                Some(t) => format!("{} · {}", s.name, t),
+                None => s.name.clone(),
+            });
+            format!("{} · {} · {}{} · {}", s.id, s.status, step, cost, label)
         })
         .collect();
     Ok(lines.join("\n"))

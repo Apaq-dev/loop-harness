@@ -171,6 +171,9 @@ function Grid({ onOpen }: { onOpen: (m: Mode) => void }) {
   const [list, setList] = useState<SessionSummary[]>([]);
   const [dense, setDense] = useState(() => localStorage.getItem("lh_dense") === "1");
   const [confirmDel, setConfirmDel] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [renameId, setRenameId] = useState<string | null>(null);
+  const [renameVal, setRenameVal] = useState("");
 
   function toggleDense() {
     setDense((d) => {
@@ -198,9 +201,32 @@ function Grid({ onOpen }: { onOpen: (m: Mode) => void }) {
     };
   }, []);
 
-  const waiting = list.filter((s) => s.status === "waiting");
-  const active = list.filter((s) => s.status === "running");
-  const rest = list.filter((s) => s.status !== "running" && s.status !== "waiting");
+  const q = query.trim().toLowerCase();
+  const matches = (s: SessionSummary) =>
+    !q || [s.title, s.task, s.branch, s.name].some((v) => v?.toLowerCase().includes(q));
+  const shown = list.filter(matches);
+  const waiting = shown.filter((s) => s.status === "waiting");
+  const active = shown.filter((s) => s.status === "running");
+  const rest = shown.filter((s) => s.status !== "running" && s.status !== "waiting");
+
+  const titleOf = (s: SessionSummary) =>
+    s.title || (s.task ? `${s.name} · ${s.task}` : s.name || "(untitled)");
+
+  function startRename(e: React.MouseEvent, s: SessionSummary) {
+    e.stopPropagation();
+    setRenameId(s.id);
+    setRenameVal(s.title ?? "");
+  }
+  async function saveRename(id: string) {
+    const v = renameVal.trim();
+    setRenameId(null);
+    try {
+      await api.renameSession(id, v);
+    } catch {
+      /* ignore */
+    }
+    refresh();
+  }
 
   async function del(e: React.MouseEvent, id: string) {
     e.stopPropagation();
@@ -231,6 +257,13 @@ function Grid({ onOpen }: { onOpen: (m: Mode) => void }) {
           </span>
           <span className="spacer" />
           <span className={`chip chip-${s.status}`}>{statusLabel(s)}</span>
+          <button
+            className="iconbtn scard-del"
+            title="rename"
+            onClick={(e) => startRename(e, s)}
+          >
+            ✎
+          </button>
           {confirmDel === s.id ? (
             <span className="row" style={{ gap: 4 }}>
               <button className="iconbtn" title="confirm delete" onClick={(e) => { e.stopPropagation(); setConfirmDel(null); del(e, s.id); }}>✓ delete</button>
@@ -250,8 +283,25 @@ function Grid({ onOpen }: { onOpen: (m: Mode) => void }) {
             </button>
           )}
         </div>
-        <div className="scard-title">{s.name || "(untitled)"}</div>
+        {renameId === s.id ? (
+          <input
+            className="scard-rename"
+            autoFocus
+            value={renameVal}
+            placeholder={s.task ? `${s.name} · ${s.task}` : s.name}
+            onClick={(e) => e.stopPropagation()}
+            onChange={(e) => setRenameVal(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") saveRename(s.id);
+              if (e.key === "Escape") setRenameId(null);
+            }}
+            onBlur={() => saveRename(s.id)}
+          />
+        ) : (
+          <div className="scard-title">{titleOf(s)}</div>
+        )}
         <div className="scard-meta muted">
+          {s.branch ? `${s.branch} · ` : ""}
           {progressText(s)}
           {" · "}
           {s.cost_usd > 0 ? `$${s.cost_usd.toFixed(3)} · ` : ""}
@@ -266,11 +316,28 @@ function Grid({ onOpen }: { onOpen: (m: Mode) => void }) {
     return (
       <div key={s.id} className="srow" onClick={openOf(s)}>
         <span className={`chip chip-${s.status} srow-status`}>{statusLabel(s)}</span>
-        <span className="srow-name">{s.name || "(untitled)"}</span>
+        {renameId === s.id ? (
+          <input
+            className="grow"
+            autoFocus
+            value={renameVal}
+            placeholder={s.task ? `${s.name} · ${s.task}` : s.name}
+            onClick={(e) => e.stopPropagation()}
+            onChange={(e) => setRenameVal(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") saveRename(s.id);
+              if (e.key === "Escape") setRenameId(null);
+            }}
+            onBlur={() => saveRename(s.id)}
+          />
+        ) : (
+          <span className="srow-name">{titleOf(s)}</span>
+        )}
         <span className="srow-step muted">{progressText(s)}</span>
         <span className="spacer" />
         {s.cost_usd > 0 && <span className="muted srow-cost">${s.cost_usd.toFixed(3)}</span>}
         <span className="muted srow-age">{rel(s.started_at)}</span>
+        <button className="iconbtn" title="rename" onClick={(e) => startRename(e, s)}>✎</button>
         <button className="iconbtn" title="delete" onClick={(e) => del(e, s.id)}>✕</button>
       </div>
     );
@@ -287,6 +354,13 @@ function Grid({ onOpen }: { onOpen: (m: Mode) => void }) {
           {active.length} running{waiting.length > 0 ? ` · ${waiting.length} blocked` : ""}
         </span>
         <span className="spacer" />
+        <input
+          className="grow"
+          style={{ maxWidth: 220 }}
+          placeholder="Search title, task, branch…"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
         <button className="iconbtn" title={dense ? "Card view" : "Compact view"} onClick={toggleDense}>
           <Icon name={dense ? "grid" : "list"} size={16} />
         </button>
@@ -314,6 +388,9 @@ function Grid({ onOpen }: { onOpen: (m: Mode) => void }) {
         {rest.map(render)}
         {list.length === 0 && (
           <div className="placeholder">No sessions yet — hit <strong>＋ New session</strong> to start one.</div>
+        )}
+        {list.length > 0 && shown.length === 0 && (
+          <div className="placeholder">No sessions match “{query}”.</div>
         )}
       </div>
     </div>
