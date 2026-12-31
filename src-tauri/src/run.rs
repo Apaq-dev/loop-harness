@@ -327,7 +327,7 @@ async fn exec_step(
 ) -> Result<StepOutcome, String> {
     let kind = kind_name(&step.kind);
     let step_run_id = with_conn(ctx.app, |c| {
-        session::start_step_run(c, ctx.session_id, step_index as i64, iteration, &step.name, kind)
+        session::start_step_run(c, ctx.session_id, step_index as i64, iteration, &step.name, kind, &step.id)
     })?;
     emit_step(ctx, &step_run_id, step_index, iteration, &step.name, kind, "running", None);
 
@@ -633,7 +633,7 @@ async fn exec_loop(
                     exec_step(ctx, child, ci, iteration as i64, Some(&run)).await?
                 }
                 StepKind::Parallel(p) => {
-                    exec_parallel(ctx, &child.name, p, ci, iteration as i64).await?
+                    exec_parallel(ctx, &child.name, &child.id, p, ci, iteration as i64).await?
                 }
                 _ => exec_step(ctx, child, ci, iteration as i64, None).await?,
             };
@@ -685,12 +685,13 @@ async fn exec_loop(
 async fn exec_parallel(
     ctx: &Ctx<'_>,
     name: &str,
+    step_id: &str,
     parallel: &ParallelStep,
     step_index: usize,
     iteration: i64,
 ) -> Result<StepOutcome, String> {
     let step_run_id = with_conn(ctx.app, |c| {
-        session::start_step_run(c, ctx.session_id, step_index as i64, iteration, name, "parallel")
+        session::start_step_run(c, ctx.session_id, step_index as i64, iteration, name, "parallel", step_id)
     })?;
     emit_step(ctx, &step_run_id, step_index, iteration, name, "parallel", "running", None);
 
@@ -995,7 +996,7 @@ async fn drive(
             StepKind::Loop(l) => {
                 // The loop gets a container step_run summarizing its result.
                 let step_run_id = with_conn(&app, |c| {
-                    session::start_step_run(c, &session_id, i as i64, 0, &step.name, "loop")
+                    session::start_step_run(c, &session_id, i as i64, 0, &step.name, "loop", &step.id)
                 })?;
                 emit_step(&ctx, &step_run_id, i, 0, &step.name, "loop", "running", None);
                 // Apply the saved loop checkpoint only to the step we stopped on.
@@ -1022,7 +1023,7 @@ async fn drive(
                 exec_step(&ctx, step, i, 0, Some(&run)).await?.status == "failed"
             }
             StepKind::Parallel(p) => {
-                exec_parallel(&ctx, &step.name, p, i, 0).await?.status == "failed"
+                exec_parallel(&ctx, &step.name, &step.id, p, i, 0).await?.status == "failed"
             }
             _ => exec_step(&ctx, step, i, 0, None).await?.status == "failed",
         };

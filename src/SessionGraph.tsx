@@ -48,7 +48,7 @@ function label(step: Step, info?: { iter: number }): string {
 }
 
 /** Flatten the (possibly nested) steps into positioned nodes + arrows. */
-function build(steps: Step[], byName: StatusMap): { nodes: Node[]; edges: Edge[] } {
+function build(steps: Step[], byId: StatusMap): { nodes: Node[]; edges: Edge[] } {
   const nodes: Node[] = [];
   const edges: Edge[] = [];
   const row = { y: 0 };
@@ -66,7 +66,7 @@ function build(steps: Step[], byName: StatusMap): { nodes: Node[]; edges: Edge[]
   function walk(list: Step[], depth: number, parentPrev: string | null): string | null {
     let prev = parentPrev;
     for (const step of list) {
-      const info = byName.get(step.name);
+      const info = byId.get(step.id);
       const status = info?.status ?? "pending";
       const c = COLORS[status] ?? COLORS.pending;
       nodes.push({
@@ -119,12 +119,15 @@ export function SessionGraph({
   onSelect?: (stepId: string) => void;
 }) {
   const built = useMemo(() => {
-    const byName: StatusMap = new Map();
+    // Key by the snapshot step id (not name, which repeats across phases). Fall
+    // back to name only for pre-#34 runs with no step_id. (#34)
+    const byId: StatusMap = new Map();
     for (const r of runs) {
-      const prev = byName.get(r.name);
-      if (!prev || r.iteration >= prev.iter) byName.set(r.name, { status: r.status, iter: r.iteration });
+      const key = r.step_id ?? r.name;
+      const prev = byId.get(key);
+      if (!prev || r.iteration >= prev.iter) byId.set(key, { status: r.status, iter: r.iteration });
     }
-    return build(snapshot.steps, byName);
+    return build(snapshot.steps, byId);
   }, [snapshot, runs]);
 
   const [nodes, setNodes, onNodesChange] = useNodesState(built.nodes);

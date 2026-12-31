@@ -137,6 +137,7 @@ pub(crate) fn finish_session(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn start_step_run(
     conn: &Connection,
     session_id: &str,
@@ -144,14 +145,15 @@ pub(crate) fn start_step_run(
     iteration: i64,
     name: &str,
     kind: &str,
+    step_id: &str,
 ) -> Result<String, String> {
     let id = Uuid::new_v4().to_string();
     let now = Utc::now().to_rfc3339();
     conn.execute(
         "INSERT INTO step_runs
-            (id, session_id, step_index, iteration, name, kind, status, started_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7)",
-        params![id, session_id, step_index, iteration, name, kind, now],
+            (id, session_id, step_index, iteration, name, kind, step_id, status, started_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'running', ?8)",
+        params![id, session_id, step_index, iteration, name, kind, step_id, now],
     )
     .map_err(|e| e.to_string())?;
     Ok(id)
@@ -264,6 +266,7 @@ pub struct SessionSummary {
 #[derive(Serialize)]
 pub struct StepRunRecord {
     pub id: String,
+    pub step_id: Option<String>,
     pub step_index: i64,
     pub iteration: i64,
     pub name: String,
@@ -379,7 +382,7 @@ fn session_detail(conn: &Connection, id: &str) -> Result<SessionDetail, String> 
     let mut stmt = conn
         .prepare(
             "SELECT id, step_index, iteration, name, kind, status, exit_code, log_path,
-                    started_at, ended_at, cost_usd, tokens
+                    started_at, ended_at, cost_usd, tokens, step_id
              FROM step_runs WHERE session_id = ?1 ORDER BY started_at ASC",
         )
         .map_err(|e| e.to_string())?;
@@ -398,6 +401,7 @@ fn session_detail(conn: &Connection, id: &str) -> Result<SessionDetail, String> 
                 ended_at: row.get(9)?,
                 cost_usd: row.get(10)?,
                 tokens: row.get(11)?,
+                step_id: row.get(12)?,
             })
         })
         .map_err(|e| e.to_string())?
@@ -694,7 +698,7 @@ mod tests {
     fn list_and_detail() {
         let conn = mem();
         let sid = create_session(&conn, None, &snapshot(), Some("/tmp")).unwrap();
-        let run = start_step_run(&conn, &sid, 0, 0, "build", "command").unwrap();
+        let run = start_step_run(&conn, &sid, 0, 0, "build", "command", "sx").unwrap();
         finish_step_run(&conn, &run, "passed", Some(0), Some("/tmp/x.log"), 0.0, 0).unwrap();
         finish_session(&conn, &sid, "completed").unwrap();
 
@@ -716,7 +720,7 @@ mod tests {
     fn interrupted_on_reboot() {
         let conn = mem();
         let sid = create_session(&conn, None, &snapshot(), None).unwrap();
-        let run = start_step_run(&conn, &sid, 0, 0, "build", "command").unwrap();
+        let run = start_step_run(&conn, &sid, 0, 0, "build", "command", "sx").unwrap();
         // Simulates a crash: session + step left "running".
         mark_interrupted(&conn).unwrap();
 
@@ -745,11 +749,11 @@ mod tests {
         set_current_step(&conn, &sid, 1).unwrap();
 
         // Two leaf steps with spend + one zero-cost container row.
-        let a = start_step_run(&conn, &sid, 0, 0, "agent", "agent").unwrap();
+        let a = start_step_run(&conn, &sid, 0, 0, "agent", "agent", "a1").unwrap();
         finish_step_run(&conn, &a, "passed", None, None, 0.03, 1200).unwrap();
-        let b = start_step_run(&conn, &sid, 1, 0, "agent", "agent").unwrap();
+        let b = start_step_run(&conn, &sid, 1, 0, "agent", "agent", "a2").unwrap();
         finish_step_run(&conn, &b, "passed", None, None, 0.05, 800).unwrap();
-        let c = start_step_run(&conn, &sid, 1, 0, "loop", "loop").unwrap();
+        let c = start_step_run(&conn, &sid, 1, 0, "loop", "loop", "l1").unwrap();
         finish_step_run(&conn, &c, "passed", None, None, 0.0, 0).unwrap();
         finish_session(&conn, &sid, "completed").unwrap();
 

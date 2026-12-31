@@ -172,6 +172,11 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE experts ADD COLUMN mcp_json TEXT;
     "#,
+    // v11: record the snapshot step's id on each run so the graph colours nodes
+    // by id, not by name (which repeats across phases). (#34)
+    r#"
+    ALTER TABLE step_runs ADD COLUMN step_id TEXT;
+    "#,
 ];
 
 /// Open the database, enable foreign keys, and apply any pending migrations.

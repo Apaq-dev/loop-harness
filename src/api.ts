@@ -242,6 +242,7 @@ export interface SessionSummary {
 
 export interface StepRunRecord {
   id: string;
+  step_id: string | null;
   step_index: number;
   iteration: number;
   name: string;
