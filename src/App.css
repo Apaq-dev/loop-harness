@@ -422,16 +422,46 @@ table.fleet tbody tr:hover { background: var(--panel-hover); }
 .ckpt-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-faint); }
 .ckpt-dot.on { background: var(--warn); animation: blink 1.1s infinite; }
 .ckpt-log {
-  flex: 1 1 auto; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px;
+  flex: 1 1 auto; overflow-y: auto; padding: 12px 14px;
+  display: flex; flex-direction: column; gap: 3px;
+  background: var(--code-bg); color: var(--code-text);
+  font-family: var(--mono); font-size: 12.5px; line-height: 1.55;
 }
 .ckpt-actions {
   flex: 0 0 auto; display: flex; flex-direction: column; gap: 8px;
   padding: 10px 12px; border-top: 1px solid var(--border); background: var(--panel);
 }
-.ckpt-input { display: flex; gap: 8px; align-items: flex-end; }
-.ckpt-input textarea {
-  flex: 1 1 auto; min-height: 38px; max-height: 140px; resize: vertical;
+
+/* Terminal transcript lines (Claude-Code style) */
+.term-line { display: flex; gap: 8px; align-items: baseline; }
+.term-line .term-text { flex: 1 1 auto; min-width: 0; white-space: pre-wrap; word-break: break-word; }
+.term-dot { flex: 0 0 auto; color: #3fb950; }            /* assistant text */
+.term-tool .term-dot { color: #58a6ff; }                  /* tool call */
+.term-tool-name { color: #58a6ff; font-weight: 600; }
+.term-tool-arg { color: var(--text-muted); }
+.term-caret { flex: 0 0 auto; color: var(--accent); font-weight: 700; }
+.term-user .term-text { color: var(--code-text); font-weight: 600; }
+.term-branch { flex: 0 0 auto; color: var(--text-faint); }
+.term-result .term-text { color: var(--text-muted); }
+.term-error .term-dot, .term-error .term-text { color: #f85149; }
+.term-think .term-text { color: #9aa3b2; font-style: italic; }
+.term-note .term-text { color: var(--text-muted); }
+.term-hash { flex: 0 0 auto; color: var(--text-faint); }
+.term-cursor { animation: blink 1.1s infinite; }
+
+/* Terminal-style input line */
+.ckpt-input {
+  display: flex; gap: 8px; align-items: flex-end;
+  background: var(--code-bg); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  padding: 7px 10px;
 }
+.ckpt-input .term-caret { align-self: flex-start; padding-top: 3px; }
+.ckpt-input .term-input {
+  flex: 1 1 auto; min-height: 22px; max-height: 140px; resize: vertical;
+  background: transparent; border: none; box-shadow: none; padding: 2px 0;
+  font-family: var(--mono); font-size: 12.5px; color: var(--code-text);
+}
+.ckpt-input .term-input:focus { border: none; box-shadow: none; outline: none; }
 .btn.primary {
   background: var(--accent); border-color: transparent; color: #fff; font-weight: 600;
 }

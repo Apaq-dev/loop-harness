@@ -1,7 +1,53 @@
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, type ChatEvent, type ChatMessage, type ChatStatusEvent, type ChatStream } from "./api";
-import { ChatBubble } from "./ChatView";
+
+/** One transcript line, Claude-Code terminal style: colored ⏺ bullets for the
+ *  agent's text/tool calls, ⎿ for results, a › prompt for what you typed. */
+function TermLine({ msg }: { msg: ChatMessage }) {
+  const tool = msg.meta_json ? (JSON.parse(msg.meta_json).tool as string | undefined) : undefined;
+  if (msg.role === "user") {
+    return (
+      <div className="term-line term-user">
+        <span className="term-caret">›</span>
+        <span className="term-text">{msg.content}</span>
+      </div>
+    );
+  }
+  if (msg.role === "tool") {
+    return (
+      <div className="term-line term-tool">
+        <span className="term-dot">⏺</span>
+        <span className="term-text">
+          <span className="term-tool-name">{tool ?? "tool"}</span>
+          {msg.content && <span className="term-tool-arg">({msg.content})</span>}
+        </span>
+      </div>
+    );
+  }
+  if (msg.role === "result") {
+    return (
+      <div className="term-line term-result">
+        <span className="term-branch">⎿</span>
+        <span className="term-text">{msg.content || "done"}</span>
+      </div>
+    );
+  }
+  if (msg.role === "error") {
+    return (
+      <div className="term-line term-error">
+        <span className="term-dot">⏺</span>
+        <span className="term-text">{msg.content}</span>
+      </div>
+    );
+  }
+  return (
+    <div className="term-line term-assistant">
+      <span className="term-dot">⏺</span>
+      <span className="term-text">{msg.content}</span>
+    </div>
+  );
+}
 
 /**
  * The checkpoint console: an embedded chat with the loop's paused agent. Each
@@ -129,37 +175,48 @@ export function CheckpointChat({
         )}
       </div>
 
-      <div className="ckpt-log">
+      <div className="ckpt-log term">
         {waitMessage && (
-          <div className="bubble bubble-assistant">
-            <div className="bubble-body" style={{ whiteSpace: "pre-wrap" }}>{waitMessage}</div>
+          <div className="term-line term-note">
+            <span className="term-hash">#</span>
+            <span className="term-text">{waitMessage}</span>
           </div>
         )}
         {empty && (
-          <div className="placeholder">
-            Agent paused here. Send a message to iterate, or approve to continue.
+          <div className="term-line term-note">
+            <span className="term-hash">#</span>
+            <span className="term-text">Agent paused here. Send a message to iterate, or approve to continue.</span>
           </div>
         )}
         {messages.map((m) => (
-          <ChatBubble key={m.id} msg={m} />
+          <TermLine key={m.id} msg={m} />
         ))}
-        {streamThink && <div className="bubble-think">{streamThink}</div>}
+        {streamThink && (
+          <div className="term-line term-think">
+            <span className="term-text">{streamThink}</span>
+          </div>
+        )}
         {streamText && (
-          <div className="bubble bubble-assistant">
-            <div className="bubble-body">{streamText}▌</div>
+          <div className="term-line term-assistant">
+            <span className="term-dot">⏺</span>
+            <span className="term-text">{streamText}<span className="term-cursor">▌</span></span>
           </div>
         )}
         {status === "running" && !streamText && !streamThink && (
-          <div className="chat-thinking">● working…</div>
+          <div className="term-line term-think">
+            <span className="term-text">working<span className="term-cursor">▌</span></span>
+          </div>
         )}
         <div ref={endRef} />
       </div>
 
       <div className="ckpt-actions">
-        <div className="ckpt-input">
+        <div className="ckpt-input term">
+          <span className="term-caret">›</span>
           <textarea
+            className="term-input"
             value={input}
-            placeholder={status === "running" ? "Agent working…" : "Message the agent… (Enter to send, Shift+Enter for newline)"}
+            placeholder={status === "running" ? "agent working…" : "message the agent…  (⏎ send · ⇧⏎ newline)"}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={onKey}
           />
