@@ -4,7 +4,7 @@ import { api, type SessionDetail, type SessionSummary } from "./api";
 import type { PipelineSummary } from "./types";
 import { Icon } from "./icons";
 import { ChatView } from "./ChatView";
-import { SessionDetailView, type DetailTab } from "./SessionsView";
+import { SessionDetailView } from "./SessionsView";
 import { CheckpointChat } from "./CheckpointChat";
 import { LiveActivity } from "./LiveActivity";
 
@@ -402,7 +402,6 @@ function PipelineDetail({ id, onClose }: { id: string; onClose: () => void }) {
   const [detail, setDetail] = useState<SessionDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [steer, setSteer] = useState("");
-  const [detailTab, setDetailTab] = useState<DetailTab>("steps");
   const idRef = useRef(id);
   idRef.current = id;
 
@@ -498,14 +497,13 @@ function PipelineDetail({ id, onClose }: { id: string; onClose: () => void }) {
             sessionId={id}
             waitMessage={waitMsg}
             onApproved={load}
-            onReviewChanges={() => setDetailTab("changes")}
           />
         );
       })()}
       {detail && (detail.status === "running" || detail.status === "waiting") && (
         <LiveActivity sessionId={id} />
       )}
-      {detail && <SessionDetailView detail={detail} tab={detailTab} onTab={setDetailTab} />}
+      {detail && <SessionDetailView detail={detail} />}
     </div>
   );
 }

@@ -62,12 +62,10 @@ export function CheckpointChat({
   sessionId,
   waitMessage,
   onApproved,
-  onReviewChanges,
 }: {
   sessionId: string;
   waitMessage?: string;
   onApproved: () => void;
-  onReviewChanges?: () => void;
 }) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [status, setStatus] = useState<"idle" | "running">("idle");
@@ -167,12 +165,6 @@ export function CheckpointChat({
         <span className={`ckpt-dot ${status === "running" ? "on" : ""}`} />
         <strong>{status === "running" ? "Agent working…" : "Paused for review"}</strong>
         <span className="muted"> — iterate with the agent, or continue the loop.</span>
-        <span className="spacer" />
-        {onReviewChanges && (
-          <button className="iconbtn" title="see what changed" onClick={onReviewChanges}>
-            Review changes ↓
-          </button>
-        )}
       </div>
 
       <div className="ckpt-log term">
