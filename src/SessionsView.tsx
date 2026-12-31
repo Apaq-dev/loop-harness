@@ -135,12 +135,14 @@ function findStep(steps: StepT[], id: string): StepT | null {
   return null;
 }
 
-type DetailTab = "steps" | "changes" | "artifacts" | "metrics" | "config";
+export type DetailTab = "steps" | "changes" | "artifacts" | "metrics" | "config";
 
-export function SessionDetailView({ detail, onChanged }: { detail: SessionDetail; onChanged?: () => void }) {
+export function SessionDetailView({ detail, onChanged, tab: tabProp, onTab }: { detail: SessionDetail; onChanged?: () => void; tab?: DetailTab; onTab?: (t: DetailTab) => void }) {
   const [selected, setSelected] = useState<string | null>(null);
   const [pruneMsg, setPruneMsg] = useState<string | null>(null);
-  const [tab, setTab] = useState<DetailTab>("steps");
+  const [tabState, setTabState] = useState<DetailTab>("steps");
+  const tab = tabProp ?? tabState;
+  const setTab = onTab ?? setTabState;
   const step = selected ? findStep(detail.snapshot.steps, selected) : null;
   const stepRuns = step ? detail.step_runs.filter((r) => r.name === step.name) : [];
   const terminal = detail.status !== "running" && detail.status !== "waiting";

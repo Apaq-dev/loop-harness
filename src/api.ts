@@ -31,6 +31,9 @@ export const api = {
   steerSession: (id: string, text: string) => invoke<void>("steer_session", { sessionId: id, text }),
   rerunFrom: (id: string, stepIndex: number) => invoke<void>("rerun_from", { sessionId: id, stepIndex }),
   stopChat: (id: string) => invoke<void>("stop_chat", { sessionId: id }),
+  listChatMessages: (id: string) => invoke<ChatMessage[]>("list_chat_messages", { sessionId: id }),
+  sendCheckpointMessage: (id: string, message: string) =>
+    invoke<void>("send_checkpoint_message", { sessionId: id, message }),
   launchBatch: (
     pipelineId: string,
     titles: string[],

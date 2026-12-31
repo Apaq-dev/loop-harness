@@ -4,7 +4,8 @@ import { api, type SessionDetail, type SessionSummary } from "./api";
 import type { PipelineSummary } from "./types";
 import { Icon } from "./icons";
 import { ChatView } from "./ChatView";
-import { SessionDetailView } from "./SessionsView";
+import { SessionDetailView, type DetailTab } from "./SessionsView";
+import { CheckpointChat } from "./CheckpointChat";
 import { LiveActivity } from "./LiveActivity";
 
 type Mode =
@@ -400,8 +401,8 @@ function Grid({ onOpen }: { onOpen: (m: Mode) => void }) {
 function PipelineDetail({ id, onClose }: { id: string; onClose: () => void }) {
   const [detail, setDetail] = useState<SessionDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [guidance, setGuidance] = useState("");
   const [steer, setSteer] = useState("");
+  const [detailTab, setDetailTab] = useState<DetailTab>("steps");
   const idRef = useRef(id);
   idRef.current = id;
 
@@ -482,11 +483,6 @@ function PipelineDetail({ id, onClose }: { id: string; onClose: () => void }) {
       )}
       {detail?.status === "waiting" && (() => {
         const cur = detail.current_step != null ? detail.snapshot.steps[detail.current_step] : undefined;
-        // An iterating loop phase can revise: "Request changes" re-runs its agent
-        // with your feedback. A run-once checkpoint (max 1) only continues.
-        const iterating =
-          cur?.kind.type === "loop" &&
-          (cur.kind.termination?.max_iterations == null || cur.kind.termination.max_iterations > 1);
         // (#2) Surface the checkpoint's own message (on the wait step itself).
         let waitMsg: string | undefined;
         if (cur?.kind.type === "loop") {
@@ -495,47 +491,21 @@ function PipelineDetail({ id, onClose }: { id: string; onClose: () => void }) {
         } else if (cur?.kind.type === "wait") {
           waitMsg = cur.kind.message ?? undefined;
         }
-        const go = async (approved: boolean) => {
-          await api.continueSession(id, guidance || undefined, approved);
-          setGuidance("");
-          load();
-        };
+        // The feedback box is replaced by an embedded chat with the paused agent
+        // (converse + edit in place); Approve resumes the loop, Stop kills it.
         return (
-          <div className="waitbanner">
-            <strong>Waiting for you.</strong>{" "}
-            {waitMsg ? (
-              <span style={{ whiteSpace: "pre-wrap" }}>{waitMsg}</span>
-            ) : (
-              <>Review the plan/output in the <em>Artifacts</em> tab below (and edit files in the worktree if you like).</>
-            )}
-            <textarea
-              value={guidance}
-              placeholder={iterating ? "feedback to revise, or steering for later steps" : "optional guidance for later steps ({{guidance}})"}
-              onChange={(e) => setGuidance(e.target.value)}
-            />
-            <div className="row">
-              <button className="btn primary" onClick={() => go(true)}>✓ Approve &amp; continue</button>
-              {/* (#5) Always visible; disabled (with why) when the phase can't revise. */}
-              <button
-                onClick={() => go(false)}
-                disabled={!iterating || !guidance.trim()}
-                title={
-                  !iterating
-                    ? "this checkpoint only continues or stops — it isn't an iterating loop phase"
-                    : "re-run this phase's agent with your feedback"
-                }
-              >
-                ↻ Request changes
-              </button>
-              <button onClick={() => api.stopSession(id)}>■ Stop</button>
-            </div>
-          </div>
+          <CheckpointChat
+            sessionId={id}
+            waitMessage={waitMsg}
+            onApproved={load}
+            onReviewChanges={() => setDetailTab("changes")}
+          />
         );
       })()}
       {detail && (detail.status === "running" || detail.status === "waiting") && (
         <LiveActivity sessionId={id} />
       )}
-      {detail && <SessionDetailView detail={detail} />}
+      {detail && <SessionDetailView detail={detail} tab={detailTab} onTab={setDetailTab} />}
     </div>
   );
 }

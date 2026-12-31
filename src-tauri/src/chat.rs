@@ -250,6 +250,112 @@ pub fn get_chat(app: AppHandle, session_id: String) -> Result<ChatDetail, String
     })
 }
 
+fn load_messages(c: &rusqlite::Connection, session_id: &str) -> Result<Vec<ChatMessage>, String> {
+    let mut stmt = c
+        .prepare(
+            "SELECT id, role, content, meta_json, created_at FROM chat_messages
+             WHERE session_id = ?1 ORDER BY created_at ASC, rowid ASC",
+        )
+        .map_err(|e| e.to_string())?;
+    stmt.query_map(params![session_id], |r| {
+        Ok(ChatMessage {
+            id: r.get(0)?,
+            role: r.get(1)?,
+            content: r.get(2)?,
+            meta_json: r.get(3)?,
+            created_at: r.get(4)?,
+        })
+    })
+    .map_err(|e| e.to_string())?
+    .collect::<Result<Vec<_>, _>>()
+    .map_err(|e| e.to_string())
+}
+
+/// Messages of any session (used by the checkpoint chat, which hangs off a
+/// pipeline session, not a `chat` one).
+#[tauri::command]
+pub fn list_chat_messages(app: AppHandle, session_id: String) -> Result<Vec<ChatMessage>, String> {
+    with_conn(&app, |c| load_messages(c, &session_id))
+}
+
+/// Talk to a loop session's paused agent at a `wait` checkpoint: resume its
+/// claude session in the worktree (edits allowed) and stream the reply. Unlike
+/// a chat session, this must NOT change the session status — it stays `waiting`
+/// so the checkpoint banner remains until the dev approves. (checkpoint chat)
+#[tauri::command]
+pub fn send_checkpoint_message(app: AppHandle, session_id: String, message: String) -> Result<(), String> {
+    let (config, agent_session_id, resume): (ChatConfig, String, bool) = with_conn(&app, |c| {
+        let (snapshot, working_dir, agent_sid): (String, Option<String>, Option<String>) = c
+            .query_row(
+                "SELECT pipeline_snapshot_json, working_dir, agent_session_id FROM sessions WHERE id = ?1",
+                params![session_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => format!("Session '{session_id}' not found"),
+                other => other.to_string(),
+            })?;
+        // The pipeline's default model, if any (snapshot is a PipelineDefinition).
+        let model = serde_json::from_str::<Value>(&snapshot)
+            .ok()
+            .and_then(|v| v.get("default_model").and_then(Value::as_str).map(str::to_string));
+        let config = ChatConfig {
+            name: "checkpoint".into(),
+            checkout_dir: None,
+            working_dir,
+            worktree: false,
+            model,
+            permission_mode: "acceptEdits".into(),
+            system_prompt: None,
+            allowed_tools: vec![],
+        };
+        // The phase agent already ran → resume its claude session to keep full
+        // context. If unset (a checkpoint before any agent), start a fresh id.
+        match agent_sid {
+            Some(sid) => Ok((config, sid, true)),
+            None => {
+                let fresh = Uuid::new_v4().to_string();
+                crate::session::set_agent_session_id(c, &session_id, &fresh)?;
+                Ok((config, fresh, false))
+            }
+        }
+    })?;
+
+    with_conn(&app, |c| insert_message(c, &session_id, "user", &message, None))?;
+    let _ = app.emit(
+        "chat:event",
+        ChatEvent { session_id: session_id.clone(), role: "assistant", text: String::new(), tool: None },
+    );
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    if let Ok(mut m) = app.state::<ChatCancels>().0.lock() {
+        m.insert(session_id.clone(), cancel.clone());
+    }
+
+    tauri::async_runtime::spawn(async move {
+        let _ = app.emit(
+            "chat:status",
+            ChatStatusEvent { session_id: session_id.clone(), status: "running".into() },
+        );
+        if let Err(e) = run_turn(&app, &session_id, &config, &agent_session_id, resume, &message, &cancel).await {
+            let _ = with_conn(&app, |c| insert_message(c, &session_id, "error", &e, None));
+            let _ = app.emit(
+                "chat:event",
+                ChatEvent { session_id: session_id.clone(), role: "error", text: e, tool: None },
+            );
+        }
+        if let Ok(mut m) = app.state::<ChatCancels>().0.lock() {
+            m.remove(&session_id);
+        }
+        // Status intentionally left as `waiting` — see the doc comment above.
+        let _ = app.emit(
+            "chat:status",
+            ChatStatusEvent { session_id: session_id.clone(), status: "idle".into() },
+        );
+    });
+    Ok(())
+}
+
 /// Build the claude argument vector for one chat turn.
 fn build_turn_args(config: &ChatConfig, agent_session_id: &str, resume: bool) -> Vec<String> {
     let (flag, val) = if resume {

@@ -408,6 +408,39 @@ table.fleet tbody tr:hover { background: var(--panel-hover); }
 }
 .waitbanner textarea { min-height: 60px; }
 
+/* ---- Checkpoint console (embedded chat with the paused agent) ---- */
+.ckpt {
+  display: flex; flex-direction: column; max-height: min(60vh, 560px);
+  border: 1px solid var(--accent); border-radius: var(--radius);
+  background: var(--card); margin-bottom: 16px; overflow: hidden;
+}
+.ckpt-head {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 8px;
+  padding: 9px 12px; background: var(--accent-weak); border-bottom: 1px solid var(--border);
+  font-size: 14px;
+}
+.ckpt-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-faint); }
+.ckpt-dot.on { background: var(--warn); animation: blink 1.1s infinite; }
+.ckpt-log {
+  flex: 1 1 auto; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px;
+}
+.ckpt-actions {
+  flex: 0 0 auto; display: flex; flex-direction: column; gap: 8px;
+  padding: 10px 12px; border-top: 1px solid var(--border); background: var(--panel);
+}
+.ckpt-input { display: flex; gap: 8px; align-items: flex-end; }
+.ckpt-input textarea {
+  flex: 1 1 auto; min-height: 38px; max-height: 140px; resize: vertical;
+}
+.btn.primary {
+  background: var(--accent); border-color: transparent; color: #fff; font-weight: 600;
+}
+.btn.primary:hover:not(:disabled) { filter: brightness(1.08); color: #fff; }
+.btn.ghost-danger { background: transparent; border-color: var(--border-strong); color: var(--danger, #f85149); }
+.btn.ghost-danger:hover { border-color: var(--danger, #f85149); background: transparent; color: var(--danger, #f85149); }
+.btn.danger { background: var(--danger, #f85149); border-color: transparent; color: #fff; font-weight: 600; }
+.btn.danger:hover { filter: brightness(1.08); color: #fff; }
+
 /* ---- Live activity (pipeline session) ---- */
 .live { border: 1px solid var(--border); border-radius: var(--radius); margin-bottom: 16px; overflow: hidden; }
 .live-head {

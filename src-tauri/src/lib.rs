@@ -112,6 +112,8 @@ pub fn run() {
             chat::create_chat_session,
             chat::get_chat,
             chat::send_chat_message,
+            chat::list_chat_messages,
+            chat::send_checkpoint_message,
             chat::stop_chat,
             agent::check_claude,
             gitlab::set_gitlab_token,

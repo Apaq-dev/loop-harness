@@ -189,7 +189,7 @@ export function ChatView({ sessionId, onCreated, onClose }: Props) {
   );
 }
 
-function ChatBubble({ msg }: { msg: ChatMessage }) {
+export function ChatBubble({ msg }: { msg: ChatMessage }) {
   const tool = msg.meta_json ? (JSON.parse(msg.meta_json).tool as string | undefined) : undefined;
   if (msg.role === "tool") {
     return (
