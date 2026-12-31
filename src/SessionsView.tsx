@@ -135,12 +135,25 @@ function findStep(steps: StepT[], id: string): StepT | null {
   return null;
 }
 
+type DetailTab = "steps" | "changes" | "artifacts" | "metrics" | "config";
+
 export function SessionDetailView({ detail, onChanged }: { detail: SessionDetail; onChanged?: () => void }) {
   const [selected, setSelected] = useState<string | null>(null);
   const [pruneMsg, setPruneMsg] = useState<string | null>(null);
+  const [tab, setTab] = useState<DetailTab>("steps");
   const step = selected ? findStep(detail.snapshot.steps, selected) : null;
   const stepRuns = step ? detail.step_runs.filter((r) => r.name === step.name) : [];
   const terminal = detail.status !== "running" && detail.status !== "waiting";
+
+  const diffs = detail.artifacts.filter((a) => a.kind === "diff");
+  const otherArtifacts = detail.artifacts.filter((a) => a.kind !== "diff");
+  const tabs: { key: DetailTab; label: string; count?: number }[] = [
+    { key: "steps", label: "Steps" },
+    { key: "changes", label: "Changes", count: diffs.length || undefined },
+    { key: "artifacts", label: "Artifacts", count: otherArtifacts.length || undefined },
+    { key: "metrics", label: "Metrics" },
+    { key: "config", label: "Config" },
+  ];
 
   async function prune() {
     setPruneMsg(null);
@@ -173,63 +186,86 @@ export function SessionDetailView({ detail, onChanged }: { detail: SessionDetail
       </p>
       <WorktreeBar path={detail.working_dir} branch={detail.branch} sessionId={detail.id} />
 
-      <h3>Loop graph <span className="muted" style={{ fontWeight: 400 }}>· drag to arrange · click a step</span></h3>
-      <SessionGraph snapshot={detail.snapshot} runs={detail.step_runs} onSelect={setSelected} />
+      <div className="dtabs">
+        {tabs.map((t) => (
+          <button
+            key={t.key}
+            className={`dtab ${tab === t.key ? "on" : ""}`}
+            onClick={() => setTab(t.key)}
+          >
+            {t.label}
+            {t.count != null && <span className="dtab-count">{t.count}</span>}
+          </button>
+        ))}
+      </div>
 
-      {step && (() => {
-        // (#10) A top-level phase can be re-run from here (re-drives this phase
-        // onward). Only when the session is finished and the selected step is a
-        // top-level phase (not a nested child).
-        const phaseIdx = detail.snapshot.steps.findIndex((s) => s.id === step.id);
-        return (
-        <div className="stepdetails">
-          <div className="toolbar">
-            <span className="badge">{step.kind.type}</span>
-            <strong className="grow">{step.name}</strong>
-            {terminal && phaseIdx >= 0 && (
-              <button
-                className="newbtn"
-                title="re-run this phase and everything after it, in the same worktree"
-                onClick={async () => {
-                  await api.rerunFrom(detail.id, phaseIdx);
-                  onChanged?.();
-                }}
-              >
-                ↻ Re-run from here
-              </button>
+      <div className="dtab-body">
+        {tab === "steps" && (
+          <>
+            <h3 style={{ marginTop: 0 }}>Loop graph <span className="muted" style={{ fontWeight: 400 }}>· drag to arrange · click a step</span></h3>
+            <SessionGraph snapshot={detail.snapshot} runs={detail.step_runs} onSelect={setSelected} />
+
+            {step ? (() => {
+              // (#10) A top-level phase can be re-run from here (re-drives this phase
+              // onward). Only when the session is finished and the selected step is a
+              // top-level phase (not a nested child).
+              const phaseIdx = detail.snapshot.steps.findIndex((s) => s.id === step.id);
+              return (
+                <div className="stepdetails">
+                  <div className="toolbar">
+                    <span className="badge">{step.kind.type}</span>
+                    <strong className="grow">{step.name}</strong>
+                    {terminal && phaseIdx >= 0 && (
+                      <button
+                        className="newbtn"
+                        title="re-run this phase and everything after it, in the same worktree"
+                        onClick={async () => {
+                          await api.rerunFrom(detail.id, phaseIdx);
+                          onChanged?.();
+                        }}
+                      >
+                        ↻ Re-run from here
+                      </button>
+                    )}
+                    <button className="iconbtn" onClick={() => setSelected(null)}>✕</button>
+                  </div>
+                  <StepConfig step={step} />
+                  {stepRuns.map((r) => (
+                    <StepRunRow key={r.id} run={r} />
+                  ))}
+                  {stepRuns.length === 0 && <p className="muted">Not run yet.</p>}
+                </div>
+              );
+            })() : (
+              <p className="muted">Click a step in the graph to see its config and logs.</p>
             )}
-            <button className="iconbtn" onClick={() => setSelected(null)}>✕</button>
-          </div>
-          <StepConfig step={step} />
-          {stepRuns.map((r) => (
-            <StepRunRow key={r.id} run={r} />
-          ))}
-          {stepRuns.length === 0 && <p className="muted">Not run yet.</p>}
-        </div>
-        );
-      })()}
+          </>
+        )}
 
-      {detail.artifacts.filter((a) => a.kind === "diff").length > 0 && (
-        <>
-          <h3>Changes</h3>
-          {detail.artifacts
-            .filter((a) => a.kind === "diff")
-            .map((a) => (
+        {tab === "changes" && (
+          diffs.length > 0 ? (
+            diffs.map((a) => (
               <ArtifactRow key={a.id} id={a.id} kind={a.kind} path={a.path} meta={a.meta_json} workingDir={detail.working_dir} />
-            ))}
-        </>
-      )}
+            ))
+          ) : (
+            <p className="muted">No changes captured yet.</p>
+          )
+        )}
 
-      {detail.artifacts.filter((a) => a.kind !== "diff").length > 0 && (
-        <ArtifactsPanel artifacts={detail.artifacts.filter((a) => a.kind !== "diff")} />
-      )}
+        {tab === "artifacts" && (
+          otherArtifacts.length > 0 ? (
+            <ArtifactsPanel artifacts={otherArtifacts} />
+          ) : (
+            <p className="muted">No artifacts yet — a step can drop files in <code>.loop/artifacts/</code>.</p>
+          )
+        )}
 
-      <SessionMetrics detail={detail} />
+        {tab === "metrics" && <SessionMetrics detail={detail} />}
 
-      <details className="snapshot-details">
-        <summary><h3 style={{ display: "inline", margin: 0 }}>Config snapshot</h3></summary>
-        <pre className="snapshot">{JSON.stringify(detail.snapshot, null, 2)}</pre>
-      </details>
+        {tab === "config" && (
+          <pre className="snapshot">{JSON.stringify(detail.snapshot, null, 2)}</pre>
+        )}
+      </div>
     </div>
   );
 }
