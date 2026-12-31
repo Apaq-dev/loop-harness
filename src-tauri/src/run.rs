@@ -859,14 +859,19 @@ pub(crate) async fn run_session(
         let wt_path = worktree_root.join(&wt_id);
         let _ = std::fs::create_dir_all(wt_path.parent().unwrap());
         let branch = format!("loop/{}", &wt_id[..8]);
-        // (#19) Branch from the recipe's base_ref (e.g. origin/main), fetched
-        // first, instead of whatever the dev happens to have checked out.
+        // Branch from the recipe's base_ref (#19), else the remote's default
+        // branch (#30) — fetched first — so a session starts from clean upstream
+        // rather than whatever the dev has checked out. Falls back to HEAD when
+        // there's no remote.
         let start = match def.base_ref.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(r) => {
                 git::fetch(&base_cwd);
                 r.to_string()
             }
-            None => "HEAD".to_string(),
+            None => {
+                git::fetch(&base_cwd);
+                git::remote_default_ref(&base_cwd).unwrap_or_else(|| "HEAD".to_string())
+            }
         };
         match git::create_worktree(&base_cwd, &wt_path, &branch, &start) {
             Ok(()) => default_cwd = wt_path,

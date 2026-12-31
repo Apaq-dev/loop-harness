@@ -214,7 +214,7 @@ export function SessionDetailView({ detail, onChanged }: { detail: SessionDetail
           {detail.artifacts
             .filter((a) => a.kind === "diff")
             .map((a) => (
-              <ArtifactRow key={a.id} id={a.id} kind={a.kind} path={a.path} workingDir={detail.working_dir} />
+              <ArtifactRow key={a.id} id={a.id} kind={a.kind} path={a.path} meta={a.meta_json} workingDir={detail.working_dir} />
             ))}
         </>
       )}
@@ -258,9 +258,13 @@ function StepConfig({ step }: { step: StepT }) {
   return null;
 }
 
-function ArtifactRow({ id, kind, path, workingDir }: { id: string; kind: string; path: string; workingDir?: string | null }) {
+function ArtifactRow({ id, kind, path, meta, workingDir }: { id: string; kind: string; path: string; meta?: string | null; workingDir?: string | null }) {
   const [open, setOpen] = useState(false);
   const [content, setContent] = useState<string>("");
+  let base: string | undefined;
+  if (meta) {
+    try { base = JSON.parse(meta).base ?? undefined; } catch { /* ignore */ }
+  }
 
   async function toggle() {
     const next = !open;
@@ -281,7 +285,7 @@ function ArtifactRow({ id, kind, path, workingDir }: { id: string; kind: string;
         <span className="grow mono" style={{ fontSize: 11 }}>{path.split("/").pop()}</span>
         <span>{open ? "▾" : "▸"}</span>
       </div>
-      {open && kind === "diff" ? <DiffView text={content} workingDir={workingDir} /> : open ? <pre className="runlog">{content}</pre> : null}
+      {open && kind === "diff" ? <DiffView text={content} workingDir={workingDir} base={base} /> : open ? <pre className="runlog">{content}</pre> : null}
     </div>
   );
 }
@@ -606,7 +610,7 @@ function parseDiff(text: string): DiffFile[] {
 // pathological file can't freeze the UI (open the worktree in an editor instead).
 const MAX_FILE_LINES = 500;
 
-function DiffView({ text, workingDir }: { text: string; workingDir?: string | null }) {
+function DiffView({ text, workingDir, base }: { text: string; workingDir?: string | null; base?: string }) {
   const files = useMemo(() => parseDiff(text), [text]);
   const adds = files.reduce((s, f) => s + f.adds, 0);
   const dels = files.reduce((s, f) => s + f.dels, 0);
@@ -614,6 +618,7 @@ function DiffView({ text, workingDir }: { text: string; workingDir?: string | nu
     <div className="diffwrap">
       <div className="row" style={{ alignItems: "baseline", gap: 10, padding: "4px 2px" }}>
         <span className="muted">{files.length} file{files.length !== 1 ? "s" : ""} changed</span>
+        {base && <span className="muted mono" style={{ fontSize: 11 }}>from {base.slice(0, 8)}</span>}
         <span style={{ color: "#3fb950" }}>+{adds}</span>
         <span style={{ color: "#f85149" }}>−{dels}</span>
         <span className="spacer" />

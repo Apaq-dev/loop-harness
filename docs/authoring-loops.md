@@ -96,7 +96,7 @@ runs it. State lives on disk, not in memory.
 - `.loop/STOP` — if an agent writes it, the current loop ends immediately (not
   passed) with its content shown in the log. Use it when the loop can't succeed.
 - `.loop/base.txt` — written by the engine: the session's base commit, so a
-  scope-guard gate can `git diff` against it (catching new + committed files too).
+  scope-guard gate can `git diff` against it (catching new + committed files too). A step may overwrite it to move the diff base (e.g. after switching the worktree to the target branch) — it is re-read at every diff capture.
 - `.loop/artifacts/` — any file a step drops here is shown in the session's
   **Artifacts** tab, rendered by type: `.md`, `.html` (sandboxed — no scripts),
   `.svg`/`.png`/`.jpg`, `.json`, `.txt`, and **`.chart.json`** (a built-in
@@ -132,7 +132,7 @@ phases: [ ... ]
 
 **More fields you can set:**
 - Top-level: `base_ref` (git ref to branch the worktree from, e.g. `origin/main`,
-  fetched first) and `shell` (default shell for command gates — `bash`/`sh`/`cmd`/
+  fetched first; defaults to the remote default branch `origin/HEAD`, or local HEAD with no remote) and `shell` (default shell for command gates — `bash`/`sh`/`cmd`/
   `powershell`; `bash` resolves to Git Bash on Windows).
 - Roles: `effort` (`claude --effort`), `disallow` (deny tools even if otherwise
   allowed, e.g. `Bash(git push:*)`), and `mcp:` — the MCP servers the role may

@@ -79,6 +79,13 @@ pub fn fetch(repo: &Path) {
     let _ = git(repo, &["fetch", "--quiet"]);
 }
 
+/// The remote's default branch ref (`origin/HEAD`) if it resolves, for use as a
+/// session's default base. `None` when there's no remote. (#30)
+pub fn remote_default_ref(repo: &Path) -> Option<String> {
+    let o = git(repo, &["rev-parse", "--verify", "--quiet", "origin/HEAD"])?;
+    o.status.success().then(|| "origin/HEAD".to_string())
+}
+
 /// Create a new worktree at `path` on a fresh `branch` off `start` (a ref/commit,
 /// e.g. `HEAD` or `origin/main`), isolating a session's edits from the main
 /// checkout and other concurrent sessions.
