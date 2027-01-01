@@ -7,6 +7,8 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use regex::Regex;
 use serde::Serialize;
@@ -96,6 +98,7 @@ async fn stream_and_capture(
     step: &CommandStep,
     default_cwd: &Path,
     log_path: &Path,
+    cancel: &AtomicBool,
     mut on_line: impl FnMut(&'static str, &str),
 ) -> std::io::Result<(Option<i32>, String)> {
     let (program, flag) = shell_invocation(&step.shell);
@@ -130,8 +133,19 @@ async fn stream_and_capture(
     let mut log_bytes = 0usize;
     let mut log_capped = false;
 
+    let mut cancelled = false;
     while !(out_done && err_done) {
         let (stream, maybe_line) = tokio::select! {
+            // (H5) Poll the cancel flag so Stop interrupts a long gate/command
+            // mid-run, not only between steps.
+            _ = tokio::time::sleep(Duration::from_millis(250)) => {
+                if cancel.load(Ordering::Relaxed) {
+                    let _ = child.start_kill();
+                    cancelled = true;
+                    break;
+                }
+                continue;
+            }
             r = out.next_line(), if !out_done => ("stdout", r?),
             r = err.next_line(), if !err_done => ("stderr", r?),
         };
@@ -162,10 +176,18 @@ async fn stream_and_capture(
     }
 
     let status = child.wait().await?;
+    if cancelled {
+        let _ = log_file.write_all(b"\n[stopped]\n").await;
+        captured.push_str("\n[stopped]\n");
+    }
     let _ = log_file.flush().await;
-    Ok((status.code(), captured))
+    // A killed process reports no clean exit code — surface a non-zero so the
+    // step counts as failed rather than accidentally "passing".
+    let code = if cancelled { status.code().or(Some(-1)) } else { status.code() };
+    Ok((code, captured))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn run_command(
     app: &AppHandle,
     session_id: &str,
@@ -173,9 +195,10 @@ pub async fn run_command(
     step: &CommandStep,
     default_cwd: &Path,
     log_path: &Path,
+    cancel: &AtomicBool,
 ) -> std::io::Result<CommandOutcome> {
     let (exit_code, captured) =
-        stream_and_capture(step, default_cwd, log_path, |stream, line| {
+        stream_and_capture(step, default_cwd, log_path, cancel, |stream, line| {
             let _ = app.emit(
                 "run:log",
                 LogEvent {
@@ -239,6 +262,7 @@ mod tests {
             &cmd("echo hello && echo oops 1>&2", SuccessCriteria::ExitZero),
             &dir,
             &log,
+            &AtomicBool::new(false),
             |_stream, line| lines.push(line.to_string()),
         )
         .await
@@ -263,6 +287,7 @@ mod tests {
             &cmd("exit 3", SuccessCriteria::ExitZero),
             &dir,
             &dir.join("o.log"),
+            &AtomicBool::new(false),
             |_, _| {},
         )
         .await

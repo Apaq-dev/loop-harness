@@ -169,8 +169,9 @@ pub fn stop_session(app: AppHandle, session_id: String) -> Result<String, String
             "Will stop after the current step.".into()
         })
     } else {
-        // No live run here — unstick it so it can be deleted.
-        with_conn(&app, |c| session::set_status(c, &session_id, "cancelled"))?;
+        // No live run here — finish it (sets ended_at + rolls up spend) so it can
+        // be deleted and doesn't look perpetually open. (L1)
+        with_conn(&app, |c| session::finish_session(c, &session_id, "cancelled"))?;
         emit_status(&app, &session_id, "cancelled");
         Ok("Not running in this app session — marked cancelled.".into())
     }
@@ -407,7 +408,7 @@ async fn exec_step(
     match &step.kind {
         StepKind::Command(cmd) => {
             let cmd = with_loop_env(cmd, &lenv);
-            let o = executor::run_command(ctx.app, ctx.session_id, &step_run_id, &cmd, ctx.default_cwd, &log_path)
+            let o = executor::run_command(ctx.app, ctx.session_id, &step_run_id, &cmd, ctx.default_cwd, &log_path, ctx.cancel)
                 .await
                 .map_err(|e| e.to_string())?;
             outcome.status = pass_fail(o.passed);
@@ -418,7 +419,7 @@ async fn exec_step(
         StepKind::Gate(g) => match &g.source {
             GateSource::Command(cmd) => {
                 let cmd = with_loop_env(cmd, &lenv);
-                let o = executor::run_command(ctx.app, ctx.session_id, &step_run_id, &cmd, ctx.default_cwd, &log_path)
+                let o = executor::run_command(ctx.app, ctx.session_id, &step_run_id, &cmd, ctx.default_cwd, &log_path, ctx.cancel)
                     .await
                     .map_err(|e| e.to_string())?;
                 outcome.status = pass_fail(o.passed);
@@ -509,6 +510,7 @@ async fn exec_step(
                     run,
                     kn_text.as_deref(),
                     &lenv,
+                    ctx.cancel,
                 )
                 .await
                 .map_err(|e| e.to_string())?;
@@ -662,10 +664,20 @@ async fn exec_loop(
             return Ok(false); // cancelled; run_pipeline marks the session
         }
 
+        // (H4) Stop BEFORE paying for another iteration if a budget already
+        // tripped — the post-iteration check only catches it after spending.
+        // Skip on the first iteration so a fresh loop always runs once.
+        if iteration > 1 && budget_exceeded(term, start.elapsed().as_secs(), total_cost, total_tokens) {
+            return Ok(false);
+        }
+
         // (#18) An agent can end the loop early by writing `.loop/STOP` (e.g. a
         // prerequisite is missing). The loop ends as not-passed; its content is
         // surfaced in the log.
         if let Ok(stop) = std::fs::read_to_string(ctx.default_cwd.join(".loop").join("STOP")) {
+            // (M6) Consume it, so it ends only THIS loop — not every later phase
+            // whose loop would re-read the lingering file and bail immediately.
+            let _ = std::fs::remove_file(ctx.default_cwd.join(".loop").join("STOP"));
             let _ = ctx.app.emit(
                 "run:log",
                 executor::LogEvent {
@@ -1036,6 +1048,14 @@ async fn drive(
     // Baseline for the session diff (M7): the commit the working dir starts at.
     let git_repo = git::is_repo(&default_cwd);
     let git_base = if git_repo { git::head_sha(&default_cwd) } else { None };
+    // (M8) Keep the harness's scratch (`base.txt`, `session.json`, STOP, artifacts,
+    // the facts file with absolute log paths) out of the agent's commits + the
+    // untracked-file diff. A self-ignoring `.gitignore` works in any worktree.
+    if git_repo {
+        let loop_dir = default_cwd.join(".loop");
+        let _ = std::fs::create_dir_all(&loop_dir);
+        let _ = std::fs::write(loop_dir.join(".gitignore"), "*\n");
+    }
     // Expose the base commit to recipes (the scope guard diffs against it, so it
     // also sees new/untracked files and already-committed changes). (#9/#19)
     if let Some(base) = &git_base {

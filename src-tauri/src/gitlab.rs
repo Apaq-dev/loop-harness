@@ -259,6 +259,7 @@ pub(crate) async fn poll_mr_gate(
         );
     };
 
+    let poll_secs = poll_secs.max(5); // GitLab-friendly floor; clamp once + log honestly
     logln(format!(
         "[mr-gate] watching {project} !{mr_iid} (poll {poll_secs}s, timeout {timeout_secs}s)"
     ));
@@ -269,7 +270,24 @@ pub(crate) async fn poll_mr_gate(
             logln("[mr-gate] cancelled".into());
             return Ok((false, "MR gate cancelled.".into()));
         }
-        let status = fetch_mr_status(project, mr_iid).await?;
+        // (M10) Bound each fetch so a hung GitLab connection can't block the
+        // session indefinitely (ignoring both the gate timeout and Stop).
+        let status = match tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            fetch_mr_status(project, mr_iid),
+        )
+        .await
+        {
+            Ok(r) => r?,
+            Err(_) => {
+                logln("[mr-gate] fetch timed out (30s) — retrying".into());
+                if start.elapsed().as_secs() >= timeout_secs {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(poll_secs)).await;
+                continue;
+            }
+        };
         logln(format!(
             "[mr-gate] pipeline={} unresolved_threads={}",
             status.pipeline_status, status.unresolved_threads
@@ -283,7 +301,7 @@ pub(crate) async fn poll_mr_gate(
             logln("[mr-gate] timed out waiting for the pipeline".into());
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_secs(poll_secs.max(5))).await;
+        tokio::time::sleep(std::time::Duration::from_secs(poll_secs)).await;
     }
 
     let status = last.ok_or("MR gate: no status fetched")?;

@@ -438,8 +438,10 @@ fn summarize_tool_input(input: &Value) -> String {
         }
     }
     let s = input.to_string();
-    if s.len() > 160 {
-        format!("{}…", &s[..160])
+    // Truncate by char, not byte — `&s[..160]` panics on a multibyte boundary
+    // (non-ASCII tool input). (review L8)
+    if s.chars().count() > 160 {
+        format!("{}…", s.chars().take(160).collect::<String>())
     } else {
         s
     }

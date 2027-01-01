@@ -50,6 +50,14 @@ pub fn start(app: AppHandle, port: u16) {
 async fn handle(State(st): State<McpState>, Json(req): Json<Value>) -> Response {
     // Support a JSON-RPC batch (array) or a single request/notification.
     if let Some(arr) = req.as_array() {
+        // An empty batch is itself an invalid request per JSON-RPC 2.0. (M1)
+        if arr.is_empty() {
+            return Json(json!({
+                "jsonrpc": "2.0", "id": Value::Null,
+                "error": { "code": -32600, "message": "invalid request: empty batch" }
+            }))
+            .into_response();
+        }
         let mut out = Vec::new();
         for r in arr {
             if let Some(resp) = dispatch(&st, r).await {
@@ -72,20 +80,23 @@ async fn dispatch(st: &McpState, req: &Value) -> Option<Value> {
         return None; // notification (e.g. notifications/initialized)
     }
     let id = id.unwrap();
-    let result: Result<Value, String> = match method {
+    // JSON-RPC error codes: -32601 method-not-found, -32602 invalid-params. Tool
+    // *business* errors are returned as a normal result with `isError` (MCP
+    // convention), not as a protocol error. (M1)
+    let result: Result<Value, (i64, String)> = match method {
         "initialize" => Ok(json!({
             "protocolVersion": "2024-11-05",
             "capabilities": { "tools": {} },
             "serverInfo": { "name": "loop-harness", "version": env!("CARGO_PKG_VERSION") }
         })),
         "tools/list" => Ok(json!({ "tools": tool_specs() })),
-        "tools/call" => call_tool(st, req.get("params")).await,
+        "tools/call" => call_tool(st, req.get("params")).await.map_err(|e| (-32602, e)),
         "ping" => Ok(json!({})),
-        other => Err(format!("unknown method '{other}'")),
+        other => Err((-32601, format!("method not found: '{other}'"))),
     };
     Some(match result {
         Ok(v) => json!({ "jsonrpc": "2.0", "id": id, "result": v }),
-        Err(e) => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32603, "message": e } }),
+        Err((code, msg)) => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": msg } }),
     })
 }
 
@@ -132,8 +143,18 @@ async fn call_tool(st: &McpState, params: Option<&Value>) -> Result<Value, Strin
                 .get("vars")
                 .and_then(Value::as_object)
                 .map(|o| {
+                    // Coerce scalars to string so e.g. {"mr_iid": 42} binds rather
+                    // than silently dropping (it fed the MR gate a missing var). (M2)
                     o.iter()
-                        .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                        .filter_map(|(k, v)| {
+                            match v {
+                                Value::String(s) => Some(s.clone()),
+                                Value::Number(n) => Some(n.to_string()),
+                                Value::Bool(b) => Some(b.to_string()),
+                                _ => None,
+                            }
+                            .map(|s| (k.clone(), s))
+                        })
                         .collect::<std::collections::BTreeMap<String, String>>()
                 })
                 .unwrap_or_default();
@@ -307,11 +328,13 @@ fn loops_save(st: &McpState, name: &str, yaml: &str) -> Result<String, String> {
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = find_recipe_file(&dir, name).unwrap_or_else(|| dir.join(format!("{}.yaml", slug(name))));
     std::fs::write(&path, yaml).map_err(|e| e.to_string())?;
-    // Re-import so the loop is runnable immediately.
+    // Re-import so the loop is runnable immediately. Only surface import errors
+    // that concern *this* file — not unrelated broken recipes in the folder. (M3)
     let res = recipes::import_recipes(st.app.clone(), st.app.state::<Db>(), None)?;
-    warns.extend(res.errors);
+    let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    warns.extend(res.errors.into_iter().filter(|e| !fname.is_empty() && e.contains(fname)));
     let errs = if warns.is_empty() { String::new() } else { format!("\nWarnings: {}", warns.join("; ")) };
-    Ok(format!("Saved {} and imported {} loop(s).{errs}", path.display(), res.imported))
+    Ok(format!("Saved and imported {}.{errs}", path.display()))
 }
 
 fn loops_delete(st: &McpState, name: &str) -> Result<String, String> {

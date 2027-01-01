@@ -9,6 +9,8 @@
 
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -468,6 +470,7 @@ pub async fn run_agent(
     run: &AgentRun<'_>,
     knowledge: Option<&str>,
     extra_env: &[(String, String)],
+    cancel: &AtomicBool,
 ) -> std::io::Result<AgentOutcome> {
     let claude_session = run.claude_session.to_string();
     // Combine the role's system prompt with any injected project knowledge.
@@ -540,6 +543,16 @@ pub async fn run_agent(
 
     while !(out_done && err_done) {
         tokio::select! {
+            // (H5) Poll the cancel flag so Stop interrupts a long agent turn
+            // mid-stream, not only between steps.
+            _ = tokio::time::sleep(Duration::from_millis(250)) => {
+                if cancel.load(Ordering::Relaxed) {
+                    let _ = child.start_kill();
+                    emit_line("stderr", "[stopped]");
+                    break;
+                }
+                continue;
+            }
             r = out.next_line(), if !out_done => match r? {
                 Some(line) => {
                     if let Ok(v) = serde_json::from_str::<Value>(&line) {

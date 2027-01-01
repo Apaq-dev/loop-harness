@@ -63,10 +63,12 @@ pub fn capture(dir: &Path, base: Option<&str>) -> String {
         out.push_str(&String::from_utf8_lossy(&o.stdout));
     }
 
+    // `--no-index` against the null device renders a whole new file as additions.
+    // It exits non-zero when there's a difference, which is expected here. The
+    // null path is platform-specific — `/dev/null` doesn't exist on Windows. (M7)
+    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
     for f in untracked(dir) {
-        // `--no-index` against /dev/null renders the whole new file as additions.
-        // It exits non-zero when there's a difference, which is expected here.
-        if let Some(o) = git(dir, &["diff", "--no-index", "--", "/dev/null", &f]) {
+        if let Some(o) = git(dir, &["diff", "--no-index", "--", null, &f]) {
             out.push_str(&String::from_utf8_lossy(&o.stdout));
         }
     }
