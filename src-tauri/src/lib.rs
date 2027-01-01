@@ -57,11 +57,14 @@ pub fn run() {
             let mcp_port = settings::get(&conn, "mcp_port")
                 .and_then(|v| v.parse::<u16>().ok())
                 .unwrap_or(mcp::DEFAULT_PORT);
-            // Load recipe files so they're runnable without a manual reload.
+            // Move any legacy top-level recipes into the seeded repo's subfolder,
+            // then load each repo's recipes so they're runnable without a manual
+            // reload. (multi-repo 2b)
             let recipes_dir = settings::get(&conn, "recipes_dir")
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(|| data_dir.join("recipes"));
-            let _ = recipes::import_dir(&conn, &recipes_dir);
+            recipes::migrate_to_subfolders(&conn, &recipes_dir);
+            let _ = recipes::import_all(&conn, &recipes_dir);
             app.manage(db::Db(std::sync::Mutex::new(conn)));
             app.manage(run::Cancels::default());
             app.manage(run::Waits::default());

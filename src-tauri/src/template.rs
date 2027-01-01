@@ -165,9 +165,14 @@ pub fn create_issue_pipeline(
     working_dir: Option<String>,
     test_command: Option<String>,
 ) -> Result<Pipeline, String> {
-    let def = issue_template(&name, working_dir, test_command);
+    let def = issue_template(&name, working_dir.clone(), test_command);
     let conn = state.0.lock().map_err(|e| e.to_string())?;
-    pipeline::insert(&conn, def)
+    // Assign to the repo at working_dir if registered, else the sole repo. (2b)
+    let repo = working_dir
+        .as_deref()
+        .and_then(|d| crate::repos::id_for_path(&conn, d))
+        .or_else(|| crate::repos::sole_repo(&conn));
+    pipeline::insert(&conn, def, repo.as_deref())
 }
 
 #[cfg(test)]

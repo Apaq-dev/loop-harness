@@ -2,10 +2,11 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Pipeline, PipelineDefinition, PipelineSummary } from "./types";
 
 export const api = {
-  listPipelines: () => invoke<PipelineSummary[]>("list_pipelines"),
+  listPipelines: (repoId?: string | null) =>
+    invoke<PipelineSummary[]>("list_pipelines", { repoId: repoId ?? null }),
   getPipeline: (id: string) => invoke<Pipeline>("get_pipeline", { id }),
-  createPipeline: (definition: PipelineDefinition) =>
-    invoke<Pipeline>("create_pipeline", { definition }),
+  createPipeline: (definition: PipelineDefinition, repoId?: string | null) =>
+    invoke<Pipeline>("create_pipeline", { definition, repoId: repoId ?? null }),
   updatePipeline: (id: string, definition: PipelineDefinition) =>
     invoke<Pipeline>("update_pipeline", { id, definition }),
   deletePipeline: (id: string) => invoke<void>("delete_pipeline", { id }),
@@ -18,8 +19,8 @@ export const api = {
     invoke<string>("export_pipeline", { id, dir }),
   importRecipes: (dir: string | null) =>
     invoke<ImportResult>("import_recipes", { dir }),
-  scaffoldRecipes: (dir: string | null) =>
-    invoke<string>("scaffold_recipes", { dir }),
+  scaffoldRecipes: (dir: string | null, repoId?: string | null) =>
+    invoke<string>("scaffold_recipes", { dir, repoId: repoId ?? null }),
   stopSession: (id: string) => invoke<void>("stop_session", { sessionId: id }),
   continueSession: (id: string, guidance?: string, approved?: boolean) =>
     invoke<void>("continue_session", {

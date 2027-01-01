@@ -945,19 +945,22 @@ pub(crate) async fn run_session(
         Ok(serde_json::to_string(&pipeline::fetch(c, &pipeline_id)?.definition).unwrap_or_default())
     })?;
     let def = with_conn(&app, |c| {
-        let _ = crate::recipes::import_dir(c, &recipes_folder);
+        let _ = crate::recipes::import_all(c, &recipes_folder);
         Ok(pipeline::fetch(c, &pipeline_id)?.definition)
     })?;
     let snapshot = serde_json::to_string(&def).map_err(|e| e.to_string())?;
     let was_stale = snapshot != old_json;
-    // Use the pipeline's working dir, else the repo configured in Settings.
-    let configured_repo = with_conn(&app, |c| {
-        Ok(crate::settings::get(c, crate::settings::REPO_PATH))
+    // Base repo: the recipe's explicit working_dir, else the loop's own repo
+    // (multi-repo 2b), else the last-used repo configured in Settings.
+    let (pipeline_repo_path, configured_repo) = with_conn(&app, |c| {
+        let prp = pipeline::repo_id_of(c, &pipeline_id).and_then(|rid| crate::repos::path_for(c, &rid));
+        Ok((prp, crate::settings::get(c, crate::settings::REPO_PATH)))
     })?;
     let base_cwd = def
         .working_dir
         .clone()
         .filter(|d| !d.trim().is_empty())
+        .or(pipeline_repo_path)
         .or(configured_repo)
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());

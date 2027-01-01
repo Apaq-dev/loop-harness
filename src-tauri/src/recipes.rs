@@ -25,7 +25,7 @@ fn dir_or_default(app: &AppHandle, dir: Option<String>) -> Result<PathBuf, Strin
     Ok(p)
 }
 
-fn slug(name: &str) -> String {
+pub(crate) fn slug(name: &str) -> String {
     let s: String = name
         .chars()
         .map(|c| if c.is_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
@@ -79,9 +79,18 @@ pub struct ImportResult {
     pub errors: Vec<String>,
 }
 
-/// Load every recipe file in `folder` into the pipelines table (upsert by name).
-/// Returns (imported_count, per-file errors). Used by the command + at startup.
-pub(crate) fn import_dir(conn: &Connection, folder: &std::path::Path) -> (usize, Vec<String>) {
+/// Per-repo recipe subfolder name under the recipes root: `recipes/<label>/`. (2b)
+pub(crate) fn repo_subdir_name(label: &str) -> String {
+    slug(label)
+}
+
+/// Load every recipe file in `folder` into the pipelines table (upsert by name),
+/// tagging each with `repo_id`. Returns (imported_count, per-file errors).
+pub(crate) fn import_dir(
+    conn: &Connection,
+    folder: &std::path::Path,
+    repo_id: Option<&str>,
+) -> (usize, Vec<String>) {
     let mut imported = 0;
     let mut errors = Vec::new();
     let entries = match std::fs::read_dir(folder) {
@@ -102,7 +111,7 @@ pub(crate) fn import_dir(conn: &Connection, folder: &std::path::Path) -> (usize,
                 _ => recipe_yaml::parse(&s),
             });
         match parsed {
-            Ok(def) => match pipeline::upsert_by_name(conn, def) {
+            Ok(def) => match pipeline::upsert_by_name(conn, def, repo_id) {
                 Ok(_) => imported += 1,
                 Err(e) => errors.push(format!("{name}: {e}")),
             },
@@ -112,17 +121,64 @@ pub(crate) fn import_dir(conn: &Connection, folder: &std::path::Path) -> (usize,
     (imported, errors)
 }
 
+/// Import each repo's `recipes/<label>/` subfolder (tagging pipelines with that
+/// repo), plus any stray top-level files (untagged). (2b)
+pub(crate) fn import_all(conn: &Connection, root: &std::path::Path) -> (usize, Vec<String>) {
+    let mut imported = 0;
+    let mut errors = Vec::new();
+    for (id, label) in crate::repos::all_ids_labels(conn) {
+        let (n, mut e) = import_dir(conn, &root.join(repo_subdir_name(&label)), Some(&id));
+        imported += n;
+        errors.append(&mut e);
+    }
+    // Legacy/loose top-level recipes (repo-less) still import so nothing silently
+    // stops working before they're moved into a subfolder.
+    let (n, mut e) = import_dir(conn, root, None);
+    imported += n;
+    errors.append(&mut e);
+    (imported, errors)
+}
+
+/// One-time migration: when exactly one repo is registered, move any top-level
+/// recipe files into that repo's `recipes/<label>/` subfolder so they're scoped.
+/// Docs (`*.md`) stay at the root. Best-effort. (2b)
+pub(crate) fn migrate_to_subfolders(conn: &Connection, root: &std::path::Path) {
+    let Some(id) = crate::repos::sole_repo(conn) else { return };
+    let Some(label) = crate::repos::label_for(conn, &id) else { return };
+    let sub = root.join(repo_subdir_name(&label));
+    let Ok(entries) = std::fs::read_dir(root) else { return };
+    let mut moved = false;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if !matches!(ext, "yaml" | "yml" | "json") {
+            continue;
+        }
+        if !moved {
+            let _ = std::fs::create_dir_all(&sub);
+            moved = true;
+        }
+        if let Some(fname) = path.file_name() {
+            let _ = std::fs::rename(&path, sub.join(fname));
+        }
+    }
+}
+
 #[tauri::command]
 pub fn import_recipes(
     app: AppHandle,
     state: tauri::State<'_, Db>,
     dir: Option<String>,
 ) -> Result<ImportResult, String> {
-    let folder = dir_or_default(&app, dir)?;
     let conn = state.0.lock().map_err(|e| e.to_string())?;
-    let (imported, errors) = import_dir(&conn, &folder);
+    // An explicit `dir` imports just that folder (untagged); otherwise import
+    // every repo's subfolder under the recipes root. (2b)
+    let (imported, errors) = match dir.filter(|d| !d.trim().is_empty()) {
+        Some(d) => import_dir(&conn, &PathBuf::from(d), None),
+        None => import_all(&conn, &resolve_recipes_dir(&app)),
+    };
     Ok(ImportResult {
-        pipelines: pipeline::list(&conn)?,
+        pipelines: pipeline::list(&conn, None)?,
         imported,
         errors,
     })
@@ -131,10 +187,26 @@ pub fn import_recipes(
 /// Write the format doc + an example recipe into the folder, for a third-party
 /// agent to read and edit. Overwrites the doc; writes the example only if absent.
 #[tauri::command]
-pub fn scaffold_recipes(app: AppHandle, dir: Option<String>) -> Result<String, String> {
-    let folder = dir_or_default(&app, dir)?;
-    std::fs::write(folder.join("RECIPES.md"), RECIPE_DOC).map_err(|e| e.to_string())?;
-    std::fs::write(folder.join("EXPERTS.md"), EXPERTS_DOC).map_err(|e| e.to_string())?;
+pub fn scaffold_recipes(
+    app: AppHandle,
+    state: tauri::State<'_, Db>,
+    dir: Option<String>,
+    repo_id: Option<String>,
+) -> Result<String, String> {
+    // Docs live at the recipes root; the example recipes go in the target repo's
+    // subfolder (the named repo, else the sole one). (2b)
+    let root = dir_or_default(&app, dir)?;
+    std::fs::write(root.join("RECIPES.md"), RECIPE_DOC).map_err(|e| e.to_string())?;
+    std::fs::write(root.join("EXPERTS.md"), EXPERTS_DOC).map_err(|e| e.to_string())?;
+    let folder = {
+        let conn = state.0.lock().map_err(|e| e.to_string())?;
+        let rid = repo_id.or_else(|| crate::repos::sole_repo(&conn));
+        match rid.and_then(|id| crate::repos::label_for(&conn, &id)) {
+            Some(label) => root.join(repo_subdir_name(&label)),
+            None => root.clone(),
+        }
+    };
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
     let example = folder.join("implement-an-issue.yaml");
     if !example.exists() {
         std::fs::write(&example, EXAMPLE_RECIPE).map_err(|e| e.to_string())?;

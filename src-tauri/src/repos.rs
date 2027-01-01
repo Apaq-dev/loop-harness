@@ -61,8 +61,31 @@ pub(crate) fn id_for_path(conn: &Connection, path: &str) -> Option<String> {
         .ok()
 }
 
+/// A repo's label (for the `recipes/<label>/` subfolder), by id.
+pub(crate) fn label_for(conn: &Connection, id: &str) -> Option<String> {
+    conn.query_row("SELECT label FROM repos WHERE id = ?1", params![id], |r| r.get(0))
+        .ok()
+}
+
+/// A repo's base path, by id.
+pub(crate) fn path_for(conn: &Connection, id: &str) -> Option<String> {
+    conn.query_row("SELECT path FROM repos WHERE id = ?1", params![id], |r| r.get(0))
+        .ok()
+}
+
+/// All repos as `(id, label)` — for iterating the per-repo recipe subfolders.
+pub(crate) fn all_ids_labels(conn: &Connection) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    if let Ok(mut stmt) = conn.prepare("SELECT id, label FROM repos ORDER BY added_at ASC") {
+        if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
+            out = rows.filter_map(Result::ok).collect();
+        }
+    }
+    out
+}
+
 /// The single registered repo's id, when exactly one exists.
-fn sole_repo(conn: &Connection) -> Option<String> {
+pub(crate) fn sole_repo(conn: &Connection) -> Option<String> {
     let ids: Vec<String> = {
         let mut stmt = conn.prepare("SELECT id, path FROM repos").ok()?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0)).ok()?;
@@ -77,6 +100,7 @@ fn sole_repo(conn: &Connection) -> Option<String> {
 pub(crate) fn backfill(conn: &Connection) -> rusqlite::Result<()> {
     let Some(id) = sole_repo(conn) else { return Ok(()) };
     conn.execute("UPDATE experts SET repo_id = ?1 WHERE repo_id IS NULL", params![id])?;
+    conn.execute("UPDATE pipelines SET repo_id = ?1 WHERE repo_id IS NULL", params![id])?;
     if let Ok(path) = conn.query_row("SELECT path FROM repos WHERE id = ?1", params![id], |r| r.get::<_, String>(0)) {
         conn.execute(
             "UPDATE knowledge SET project_id = ?1 WHERE project_id = 'default'",

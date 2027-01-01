@@ -114,6 +114,7 @@ export interface PipelineSummary {
   name: string;
   step_count: number;
   updated_at: string;
+  repo_id?: string | null;
 }
 
 // ---- Factory helpers for the editor ----

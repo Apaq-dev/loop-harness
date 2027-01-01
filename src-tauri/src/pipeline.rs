@@ -20,21 +20,27 @@ pub struct PipelineSummary {
     pub name: String,
     pub step_count: usize,
     pub updated_at: String,
+    /// The repo this loop belongs to (NULL = unassigned/legacy). (multi-repo 2b)
+    pub repo_id: Option<String>,
 }
 
 fn parse_definition(json: &str) -> Result<PipelineDefinition, String> {
     serde_json::from_str(json).map_err(|e| e.to_string())
 }
 
-pub(crate) fn insert(conn: &Connection, definition: PipelineDefinition) -> Result<Pipeline, String> {
+pub(crate) fn insert(
+    conn: &Connection,
+    definition: PipelineDefinition,
+    repo_id: Option<&str>,
+) -> Result<Pipeline, String> {
     definition.validate()?;
     let id = Uuid::new_v4().to_string();
     let now = Utc::now().to_rfc3339();
     let json = serde_json::to_string(&definition).map_err(|e| e.to_string())?;
     conn.execute(
-        "INSERT INTO pipelines (id, name, definition_json, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?4)",
-        params![id, definition.name, json, now],
+        "INSERT INTO pipelines (id, name, definition_json, repo_id, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+        params![id, definition.name, json, repo_id, now],
     )
     .map_err(|e| e.to_string())?;
     Ok(Pipeline {
@@ -45,32 +51,42 @@ pub(crate) fn insert(conn: &Connection, definition: PipelineDefinition) -> Resul
     })
 }
 
-pub(crate) fn list(conn: &Connection) -> Result<Vec<PipelineSummary>, String> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, name, definition_json, updated_at FROM pipelines ORDER BY updated_at DESC",
-        )
-        .map_err(|e| e.to_string())?;
+/// The repo a pipeline belongs to, if any.
+pub(crate) fn repo_id_of(conn: &Connection, id: &str) -> Option<String> {
+    conn.query_row("SELECT repo_id FROM pipelines WHERE id = ?1", params![id], |r| {
+        r.get::<_, Option<String>>(0)
+    })
+    .ok()
+    .flatten()
+}
+
+/// List pipelines, optionally filtered to one repo. `repo` = `None` → all.
+pub(crate) fn list(conn: &Connection, repo: Option<&str>) -> Result<Vec<PipelineSummary>, String> {
+    let sql = "SELECT id, name, definition_json, updated_at, repo_id FROM pipelines \
+               WHERE (?1 IS NULL OR repo_id = ?1) ORDER BY updated_at DESC";
+    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map([], |row| {
+        .query_map(params![repo], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
+                row.get::<_, Option<String>>(4)?,
             ))
         })
         .map_err(|e| e.to_string())?;
 
     let mut out = Vec::new();
     for row in rows {
-        let (id, name, json, updated_at) = row.map_err(|e| e.to_string())?;
+        let (id, name, json, updated_at, repo_id) = row.map_err(|e| e.to_string())?;
         let step_count = parse_definition(&json).map(|d| d.steps.len()).unwrap_or(0);
         out.push(PipelineSummary {
             id,
             name,
             step_count,
             updated_at,
+            repo_id,
         });
     }
     Ok(out)
@@ -81,19 +97,21 @@ pub(crate) fn list(conn: &Connection) -> Result<Vec<PipelineSummary>, String> {
 pub(crate) fn upsert_by_name(
     conn: &Connection,
     definition: PipelineDefinition,
+    repo_id: Option<&str>,
 ) -> Result<Pipeline, String> {
     use rusqlite::OptionalExtension;
+    // Match within the repo, so two repos can have same-named loops. (2b)
     let existing: Option<String> = conn
         .query_row(
-            "SELECT id FROM pipelines WHERE name = ?1",
-            params![definition.name],
+            "SELECT id FROM pipelines WHERE name = ?1 AND repo_id IS ?2",
+            params![definition.name, repo_id],
             |r| r.get(0),
         )
         .optional()
         .map_err(|e| e.to_string())?;
     match existing {
         Some(id) => modify(conn, &id, definition),
-        None => insert(conn, definition),
+        None => insert(conn, definition, repo_id),
     }
 }
 
@@ -176,15 +194,21 @@ pub(crate) fn remove_by_name(conn: &Connection, name: &str) -> Result<bool, Stri
 pub fn create_pipeline(
     state: tauri::State<'_, Db>,
     definition: PipelineDefinition,
+    repo_id: Option<String>,
 ) -> Result<Pipeline, String> {
     let conn = state.0.lock().map_err(|e| e.to_string())?;
-    insert(&conn, definition)
+    // Fall back to the sole repo when the caller didn't name one.
+    let repo = repo_id.or_else(|| crate::repos::sole_repo(&conn));
+    insert(&conn, definition, repo.as_deref())
 }
 
 #[tauri::command]
-pub fn list_pipelines(state: tauri::State<'_, Db>) -> Result<Vec<PipelineSummary>, String> {
+pub fn list_pipelines(
+    state: tauri::State<'_, Db>,
+    repo_id: Option<String>,
+) -> Result<Vec<PipelineSummary>, String> {
     let conn = state.0.lock().map_err(|e| e.to_string())?;
-    list(&conn)
+    list(&conn, repo_id.as_deref())
 }
 
 #[tauri::command]
@@ -246,9 +270,9 @@ mod tests {
     #[test]
     fn crud_round_trip() {
         let conn = mem();
-        let created = insert(&conn, sample()).unwrap();
-        assert_eq!(list(&conn).unwrap().len(), 1);
-        assert_eq!(list(&conn).unwrap()[0].step_count, 1);
+        let created = insert(&conn, sample(), None).unwrap();
+        assert_eq!(list(&conn, None).unwrap().len(), 1);
+        assert_eq!(list(&conn, None).unwrap()[0].step_count, 1);
 
         let fetched = fetch(&conn, &created.id).unwrap();
         assert_eq!(fetched.definition.name, "test");
@@ -261,7 +285,7 @@ mod tests {
         assert_eq!(fetch(&conn, &created.id).unwrap().definition.name, "renamed");
 
         remove(&conn, &created.id).unwrap();
-        assert!(list(&conn).unwrap().is_empty());
+        assert!(list(&conn, None).unwrap().is_empty());
         assert!(fetch(&conn, &created.id).is_err());
     }
 
@@ -270,7 +294,7 @@ mod tests {
         let conn = mem();
         let mut def = sample();
         def.name = "   ".into();
-        assert!(insert(&conn, def).is_err());
+        assert!(insert(&conn, def, None).is_err());
     }
 
     #[test]

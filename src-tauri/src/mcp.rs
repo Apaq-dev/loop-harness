@@ -286,7 +286,7 @@ fn loops_get(st: &McpState, name: &str) -> Result<String, String> {
             let imported = {
                 let db = st.app.state::<Db>();
                 db.0.lock().ok().and_then(|c| {
-                    let id = pipeline::list(&c).ok()?.into_iter().find(|p| p.name == file_def.name)?.id;
+                    let id = pipeline::list(&c, None).ok()?.into_iter().find(|p| p.name == file_def.name)?.id;
                     pipeline::fetch(&c, &id).ok().map(|p| p.definition)
                 })
             };
@@ -373,7 +373,7 @@ async fn sessions_start(
     let pid = {
         let db = st.app.state::<Db>();
         let conn = db.0.lock().map_err(|e| e.to_string())?;
-        pipeline::list(&conn)?.into_iter().find(|p| p.name == loop_name).map(|p| p.id)
+        pipeline::list(&conn, None)?.into_iter().find(|p| p.name == loop_name).map(|p| p.id)
     }
     .ok_or_else(|| format!("No loop named '{loop_name}'. Use loops_list to see them."))?;
     if let Some(t) = task.filter(|t| !t.trim().is_empty()) {

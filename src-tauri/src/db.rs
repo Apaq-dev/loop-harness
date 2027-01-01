@@ -213,6 +213,12 @@ const MIGRATIONS: &[&str] = &[
     UPDATE experts SET role_id = id WHERE role_id IS NULL;
     CREATE UNIQUE INDEX idx_experts_repo_role ON experts (repo_id, role_id);
     "#,
+    // v17: loops (recipes) are scoped per repo too — the recipe files live in
+    // `recipes/<repo>/` subfolders and each pipeline carries its repo. Backfilled
+    // into the single seeded repo at startup. (multi-repo 2b)
+    r#"
+    ALTER TABLE pipelines ADD COLUMN repo_id TEXT;
+    "#,
 ];
 
 /// Open the database, enable foreign keys, and apply any pending migrations.
