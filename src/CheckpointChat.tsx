@@ -2,53 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, type ChatEvent, type ChatMessage, type ChatStatusEvent, type ChatStream } from "./api";
 import { useStickToBottom } from "./useStickToBottom";
-
-/** One transcript line, Claude-Code terminal style: colored ⏺ bullets for the
- *  agent's text/tool calls, ⎿ for results, a › prompt for what you typed. */
-function TermLine({ msg }: { msg: ChatMessage }) {
-  const tool = msg.meta_json ? (JSON.parse(msg.meta_json).tool as string | undefined) : undefined;
-  if (msg.role === "user") {
-    return (
-      <div className="term-line term-user">
-        <span className="term-caret">›</span>
-        <span className="term-text">{msg.content}</span>
-      </div>
-    );
-  }
-  if (msg.role === "tool") {
-    return (
-      <div className="term-line term-tool">
-        <span className="term-dot">⏺</span>
-        <span className="term-text">
-          <span className="term-tool-name">{tool ?? "tool"}</span>
-          {msg.content && <span className="term-tool-arg">({msg.content})</span>}
-        </span>
-      </div>
-    );
-  }
-  if (msg.role === "result") {
-    return (
-      <div className="term-line term-result">
-        <span className="term-branch">⎿</span>
-        <span className="term-text">{msg.content || "done"}</span>
-      </div>
-    );
-  }
-  if (msg.role === "error") {
-    return (
-      <div className="term-line term-error">
-        <span className="term-dot">⏺</span>
-        <span className="term-text">{msg.content}</span>
-      </div>
-    );
-  }
-  return (
-    <div className="term-line term-assistant">
-      <span className="term-dot">⏺</span>
-      <span className="term-text">{msg.content}</span>
-    </div>
-  );
-}
+import { TermLine } from "./TermLine";
 
 /**
  * The checkpoint console: an embedded chat with the loop's paused agent. Each

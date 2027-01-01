@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, type LogEvent, type StepEvent, type StatusEvent } from "./api";
+import { classifyLogLine, LOG_KIND_CLASS } from "./logfmt";
 
 interface StepState {
   id: string;
@@ -56,7 +57,9 @@ export function RunConsole() {
         });
       }),
       listen<LogEvent>("run:log", (e) => {
-        const prefix = e.payload.stream === "stderr" ? "! " : "  ";
+        // Keep the raw line (stderr marked with "! ") so classifyLogLine can
+        // colour it the same as every other log view. (#6)
+        const prefix = e.payload.stream === "stderr" ? "! " : "";
         setLines((prev) => {
           const next = [...prev, prefix + e.payload.line];
           return next.length > MAX_LINES ? next.slice(next.length - MAX_LINES) : next;
@@ -100,7 +103,10 @@ export function RunConsole() {
         ))}
       </div>
       <pre className="runlog" ref={logRef}>
-        {lines.join("\n")}
+        {lines.map((l, i) => {
+          const c = classifyLogLine(l);
+          return <span key={i} className={`ll ${LOG_KIND_CLASS[c.kind]}`}>{c.text}{"\n"}</span>;
+        })}
       </pre>
     </div>
   );

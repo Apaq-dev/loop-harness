@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, type ChatConfig, type ChatEvent, type ChatMessage, type ChatStatusEvent, type ChatStream } from "./api";
 import { WorktreeBar } from "./WorktreeBar";
+import { TermLine } from "./TermLine";
+import { useStickToBottom } from "./useStickToBottom";
 
 interface Props {
   sessionId: string | null; // null = compose a new session
@@ -23,7 +25,7 @@ export function ChatView({ sessionId, onCreated, onClose }: Props) {
   const [cfgWorktree, setCfgWorktree] = useState(true);
   const [cfgPerm, setCfgPerm] = useState("acceptEdits");
 
-  const endRef = useRef<HTMLDivElement>(null);
+  const { ref: logRef, atBottom, onScroll, jump } = useStickToBottom<HTMLDivElement>([messages, streamText, streamThink]);
   const sidRef = useRef<string | null>(sid);
   sidRef.current = sid;
 
@@ -66,9 +68,6 @@ export function ChatView({ sessionId, onCreated, onClose }: Props) {
     return () => subs.forEach((s) => s.then((f) => f()));
   }, [sid]);
 
-  useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, streamText, streamThink]);
 
   async function send() {
     const text = input.trim();
@@ -151,23 +150,31 @@ export function ChatView({ sessionId, onCreated, onClose }: Props) {
         </div>
       )}
 
-      <div className="chat-log">
+      <div className="chat-log term" ref={logRef} onScroll={onScroll}>
         {messages.length === 0 && (
-          <div className="placeholder">Type a message to start the session.</div>
+          <div className="term-line term-note">
+            <span className="term-hash">#</span>
+            <span className="term-text">Type a message to start the session.</span>
+          </div>
         )}
         {messages.map((m) => (
-          <ChatBubble key={m.id} msg={m} />
+          <TermLine key={m.id} msg={m} />
         ))}
-        {streamThink && <div className="bubble-think">{streamThink}</div>}
+        {streamThink && (
+          <div className="term-line term-think"><span className="term-text">{streamThink}</span></div>
+        )}
         {streamText && (
-          <div className="bubble bubble-assistant">
-            <div className="bubble-body">{streamText}▌</div>
+          <div className="term-line term-assistant">
+            <span className="term-dot">⏺</span>
+            <span className="term-text">{streamText}<span className="term-cursor">▌</span></span>
           </div>
         )}
         {status === "running" && !streamText && !streamThink && (
-          <div className="chat-thinking">● working…</div>
+          <div className="term-line term-think"><span className="term-text">working<span className="term-cursor">▌</span></span></div>
         )}
-        <div ref={endRef} />
+        {!atBottom && (
+          <button className="jump-latest" onClick={jump} title="scroll to newest">⌄ jump to latest</button>
+        )}
       </div>
 
       {error && <div className="err" style={{ padding: "0 14px" }}>{error}</div>}
@@ -185,29 +192,6 @@ export function ChatView({ sessionId, onCreated, onClose }: Props) {
           <button className="btn primary" onClick={send} disabled={!input.trim()}>Send</button>
         )}
       </div>
-    </div>
-  );
-}
-
-export function ChatBubble({ msg }: { msg: ChatMessage }) {
-  const tool = msg.meta_json ? (JSON.parse(msg.meta_json).tool as string | undefined) : undefined;
-  if (msg.role === "tool") {
-    return (
-      <div className="bubble-tool">
-        <span className="badge">{tool}</span>
-        <span className="mono">{msg.content}</span>
-      </div>
-    );
-  }
-  if (msg.role === "result") {
-    return <div className="bubble-result">✓ {msg.content || "done"}</div>;
-  }
-  if (msg.role === "error") {
-    return <div className="bubble-error">{msg.content}</div>;
-  }
-  return (
-    <div className={`bubble bubble-${msg.role}`}>
-      <div className="bubble-body">{msg.content}</div>
     </div>
   );
 }
