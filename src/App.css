@@ -289,6 +289,10 @@ h3 { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacin
 }
 .linklike:hover { background: none; border: none; filter: brightness(1.1); }
 
+/* Settings → Repositories manager */
+.list { display: flex; flex-direction: column; }
+.reponame { width: 160px; font-weight: 600; font-size: 13px; }
+
 /* ---- Chips (status) ---- */
 .chip {
   display: inline-flex; align-items: center; font-size: 11.5px; font-weight: 600;

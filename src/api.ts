@@ -75,6 +75,11 @@ export const api = {
   checkUpdate: () => invoke<UpdateInfo | null>("check_update"),
   installUpdate: () => invoke<void>("install_update"),
   openInEditor: (path: string) => invoke<void>("open_in_editor", { path }),
+  listRepos: () => invoke<Repo[]>("list_repos"),
+  addRepo: (path: string, label?: string) =>
+    invoke<Repo>("add_repo", { path, label: label ?? null }),
+  renameRepo: (id: string, label: string) => invoke<void>("rename_repo", { id, label }),
+  removeRepo: (id: string) => invoke<void>("remove_repo", { id }),
   createChatSession: (config: ChatConfig) =>
     invoke<string>("create_chat_session", { config }),
   getChat: (sessionId: string) => invoke<ChatDetail>("get_chat", { sessionId }),
@@ -337,4 +342,10 @@ export interface UpdateInfo {
   version: string;
   current: string;
   notes: string;
+}
+
+export interface Repo {
+  id: string;
+  path: string;
+  label: string;
 }

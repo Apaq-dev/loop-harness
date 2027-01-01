@@ -1,0 +1,149 @@
+//! Registered repositories. A session runs against one repo; loops, knowledge
+//! and experts are scoped per repo. There is deliberately no "default" flag —
+//! the UI preselects the last-used repo (the `repo_path` setting), and a launch
+//! that names no repo is only unambiguous when exactly one repo is registered.
+//!
+//! Phase 1: the registry + its CRUD + a one-time seed from the old single
+//! `repo_path` setting. Launch resolution and per-repo scoping land in later
+//! phases; `repo_path` is kept in sync as the "last-used" pointer so existing
+//! runs keep working.
+
+use chrono::Utc;
+use rusqlite::{params, Connection};
+use serde::Serialize;
+use uuid::Uuid;
+
+use crate::db::Db;
+
+#[derive(Serialize)]
+pub struct Repo {
+    pub id: String,
+    pub path: String,
+    pub label: String,
+}
+
+/// Basename of a path, for a default label (e.g. `/src/web-app` -> `web-app`).
+fn basename(path: &str) -> String {
+    std::path::Path::new(path.trim_end_matches('/'))
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(path)
+        .to_string()
+}
+
+/// One-time migration: if no repos are registered yet but the old single
+/// `repo_path` setting is set, adopt it as the first repo.
+pub(crate) fn ensure_seeded(conn: &Connection) -> rusqlite::Result<()> {
+    let count: i64 = conn.query_row("SELECT COUNT(*) FROM repos", [], |r| r.get(0))?;
+    if count > 0 {
+        return Ok(());
+    }
+    let existing: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'repo_path'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .ok()
+        .filter(|v| !v.trim().is_empty());
+    if let Some(path) = existing {
+        conn.execute(
+            "INSERT OR IGNORE INTO repos (id, path, label, added_at) VALUES (?1, ?2, ?3, ?4)",
+            params![Uuid::new_v4().to_string(), path, basename(&path), Utc::now().to_rfc3339()],
+        )?;
+    }
+    Ok(())
+}
+
+fn list(conn: &Connection) -> Result<Vec<Repo>, String> {
+    let mut stmt = conn
+        .prepare("SELECT id, path, label FROM repos ORDER BY added_at ASC")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(Repo { id: r.get(0)?, path: r.get(1)?, label: r.get(2)? })
+        })
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+}
+
+/// Point the legacy `repo_path` setting at `path` (the last-used repo), so the
+/// current launch resolution keeps working until a later phase rewires it.
+fn set_last_used(conn: &Connection, path: &str) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('repo_path', ?1)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![path],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn list_repos(state: tauri::State<'_, Db>) -> Result<Vec<Repo>, String> {
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    list(&conn)
+}
+
+#[tauri::command]
+pub fn add_repo(state: tauri::State<'_, Db>, path: String, label: Option<String>) -> Result<Repo, String> {
+    let path = path.trim().to_string();
+    if path.is_empty() {
+        return Err("Path must not be empty".into());
+    }
+    if !std::path::Path::new(&path).is_dir() {
+        return Err(format!("Not a folder: {path}"));
+    }
+    let label = label
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .unwrap_or_else(|| basename(&path));
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    let id = Uuid::new_v4().to_string();
+    conn.execute(
+        "INSERT INTO repos (id, path, label, added_at) VALUES (?1, ?2, ?3, ?4)",
+        params![id, path, label, Utc::now().to_rfc3339()],
+    )
+    .map_err(|e| {
+        if e.to_string().contains("UNIQUE") {
+            "That repository is already registered.".to_string()
+        } else {
+            e.to_string()
+        }
+    })?;
+    set_last_used(&conn, &path)?;
+    Ok(Repo { id, path, label })
+}
+
+#[tauri::command]
+pub fn rename_repo(state: tauri::State<'_, Db>, id: String, label: String) -> Result<(), String> {
+    let label = label.trim();
+    if label.is_empty() {
+        return Err("Label must not be empty".into());
+    }
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    conn.execute("UPDATE repos SET label = ?2 WHERE id = ?1", params![id, label])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn remove_repo(state: tauri::State<'_, Db>, id: String) -> Result<(), String> {
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    let path: Option<String> = conn
+        .query_row("SELECT path FROM repos WHERE id = ?1", params![id], |r| r.get(0))
+        .ok();
+    conn.execute("DELETE FROM repos WHERE id = ?1", params![id])
+        .map_err(|e| e.to_string())?;
+    // If we removed the last-used repo, point `repo_path` at another (or clear).
+    if let Some(removed) = path {
+        let cur = crate::settings::get(&conn, "repo_path");
+        if cur.as_deref() == Some(removed.as_str()) {
+            let next: Option<String> = conn
+                .query_row("SELECT path FROM repos ORDER BY added_at ASC LIMIT 1", [], |r| r.get(0))
+                .ok();
+            set_last_used(&conn, next.as_deref().unwrap_or(""))?;
+        }
+    }
+    Ok(())
+}

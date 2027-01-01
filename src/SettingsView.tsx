@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { api, type ClaudeStatus, type GitlabStatus } from "./api";
+import { api, type ClaudeStatus, type GitlabStatus, type Repo } from "./api";
 
 /**
  * Global settings. The repo is configured once here; every session worktrees
@@ -13,7 +13,8 @@ export function SettingsView({
   theme: "light" | "dark";
   setTheme: (t: "light" | "dark") => void;
 }) {
-  const [repo, setRepo] = useState("");
+  const [repos, setRepos] = useState<Repo[]>([]);
+  const [repoErr, setRepoErr] = useState<string | null>(null);
   const [recipes, setRecipes] = useState("");
   const [worktreeRoot, setWorktreeRoot] = useState("");
   const [updMsg, setUpdMsg] = useState<string | null>(null);
@@ -38,8 +39,12 @@ export function SettingsView({
     });
   }
 
+  function loadRepos() {
+    api.listRepos().then(setRepos).catch((e) => setRepoErr(String(e)));
+  }
+
   useEffect(() => {
-    api.getSetting("repo_path").then((v) => setRepo(v ?? ""));
+    loadRepos();
     api.getSetting("recipes_dir").then((v) => v && setRecipes(v));
     api.getSetting("worktree_root").then((v) => v && setWorktreeRoot(v));
     api.getSetting("editor_cmd").then((v) => v && setEditor(v));
@@ -63,20 +68,26 @@ export function SettingsView({
     }
   }
 
-  async function pickRepo() {
-    const p = await open({ directory: true, multiple: false, title: "Choose your local git repository" });
-    if (typeof p === "string") setRepo(p);
+  async function addRepo() {
+    setRepoErr(null);
+    const p = await open({ directory: true, multiple: false, title: "Add a local git repository" });
+    if (typeof p !== "string") return;
+    try {
+      const r = await api.addRepo(p);
+      localStorage.setItem("lh_checkout", r.path); // last-used hint for the template dir
+      loadRepos();
+    } catch (e) {
+      setRepoErr(String(e));
+    }
   }
 
   async function save() {
-    await api.setSetting("repo_path", repo.trim());
     await api.setSetting("recipes_dir", recipes.trim());
     await api.setSetting("worktree_root", worktreeRoot.trim());
     await api.setSetting("editor_cmd", editor.trim() || "code");
     await api.setSetting("auto_resume", autoResume ? "true" : "false");
     await api.setSetting("mcp_enabled", mcpEnabled ? "true" : "false");
     await api.setSetting("mcp_port", String(mcpPort));
-    localStorage.setItem("lh_checkout", repo.trim());
     localStorage.setItem("lh_recipes_dir", recipes.trim());
     setSaved("Saved.");
     setTimeout(() => setSaved(null), 2000);
@@ -92,15 +103,29 @@ export function SettingsView({
         <button className={`qs-mode ${theme === "dark" ? "on" : ""}`} onClick={() => setTheme("dark")}>Dark</button>
       </div>
 
-      <h3>Local repository</h3>
+      <h3>Repositories</h3>
       <p className="muted">
-        Set your project's local git checkout once. Every session runs in an isolated
-        <strong> worktree</strong> created from it — so you never pick a folder per session.
+        Register the local git checkouts you work in. Every session runs in an isolated
+        <strong> worktree</strong> cut from its repo; loops, knowledge and experts are scoped
+        per repo. You pick which repo a session runs against when you start it.
       </p>
-      <div className="row" style={{ maxWidth: 620 }}>
-        <button onClick={pickRepo}>Choose…</button>
-        <input className="grow mono" value={repo} placeholder="/path/to/your/repo" onChange={(e) => setRepo(e.target.value)} />
+      <div className="list" style={{ maxWidth: 640, gap: 6, marginBottom: 10 }}>
+        {repos.map((r) => (
+          <div key={r.id} className="row" style={{ gap: 8, alignItems: "center" }}>
+            <input
+              className="reponame"
+              value={r.label}
+              onChange={(e) => setRepos((rs) => rs.map((x) => (x.id === r.id ? { ...x, label: e.target.value } : x)))}
+              onBlur={(e) => api.renameRepo(r.id, e.target.value).then(loadRepos).catch((err) => setRepoErr(String(err)))}
+            />
+            <span className="grow mono" style={{ fontSize: 11, color: "var(--text-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.path}</span>
+            <button className="iconbtn" title="remove repository" aria-label="remove repository" onClick={() => api.removeRepo(r.id).then(loadRepos).catch((err) => setRepoErr(String(err)))}>✕</button>
+          </div>
+        ))}
+        {repos.length === 0 && <div className="muted" style={{ fontSize: 13 }}>No repositories yet.</div>}
       </div>
+      <button onClick={addRepo}>+ Add repository…</button>
+      {repoErr && <p className="err" style={{ marginTop: 8 }}>{repoErr}</p>}
 
       <h3>Recipes folder</h3>
       <p className="muted">Where loop recipe YAML files live (for a third-party agent to edit).</p>

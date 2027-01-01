@@ -187,6 +187,16 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE step_runs ADD COLUMN note TEXT;
     "#,
+    // v14: registered repositories. Sessions run against one of these; loops,
+    // knowledge and experts are scoped per repo. (multi-repo phase 1)
+    r#"
+    CREATE TABLE repos (
+        id        TEXT PRIMARY KEY,
+        path      TEXT NOT NULL UNIQUE,
+        label     TEXT NOT NULL,
+        added_at  TEXT NOT NULL
+    );
+    "#,
 ];
 
 /// Open the database, enable foreign keys, and apply any pending migrations.

@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Loop Harness — repo-scoping IA mockups</title>
+<style>
+  :root{
+    --bg:#0d0f14; --panel:#14171f; --panel-hover:#1c2029; --card:#151822;
+    --border:#242836; --border-strong:#333848;
+    --text:#e7eaf1; --muted:#9aa2b3; --faint:#646c7d;
+    --accent:#8b8bf0; --accent-weak:#201f3c; --accent-text:#aeadf7;
+    --ok:#4fd19e; --okbg:#102620; --warn:#e6b84a; --warnbg:#2a2410; --fail:#ff6f6f;
+    --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+    --font:"Inter",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    --radius:10px; --radius-sm:7px; --pill:999px;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:#07080c;color:var(--text);font-family:var(--font);font-size:14px;line-height:1.5;padding:28px}
+  h1{font-size:20px;margin:0 0 4px}
+  .lede{color:var(--muted);max-width:820px;margin:0 0 24px}
+  .opt{margin:0 0 30px;border:1px solid var(--border);border-radius:14px;background:#0b0d12;overflow:hidden}
+  .opt-head{padding:14px 18px;border-bottom:1px solid var(--border);background:#0f1117}
+  .opt-head h2{margin:0 0 3px;font-size:15px}
+  .opt-head .tag{display:inline-block;font-family:var(--mono);font-size:11px;color:var(--accent-text);background:var(--accent-weak);padding:1px 8px;border-radius:var(--pill);margin-right:8px}
+  .opt-head p{margin:4px 0 0;color:var(--muted);font-size:13px}
+  .opt-body{padding:18px}
+
+  /* mini app frame */
+  .app{display:grid;grid-template-columns:92px 1fr;grid-template-rows:42px 300px;
+       grid-template-areas:"rail top" "rail body";border:1px solid var(--border-strong);
+       border-radius:var(--radius);overflow:hidden;background:var(--bg);max-width:860px}
+  .rail{grid-area:rail;background:var(--panel);border-right:1px solid var(--border);
+        display:flex;flex-direction:column;gap:2px;padding:10px 8px}
+  .brand{font-family:var(--mono);font-weight:700;color:var(--accent-text);text-align:center;padding:4px 0 10px;letter-spacing:.06em}
+  .rbtn{display:flex;flex-direction:column;align-items:center;gap:3px;padding:7px 4px;border-radius:var(--radius-sm);
+        color:var(--muted);font-size:10px;font-weight:600;cursor:pointer;border:1px solid transparent}
+  .rbtn .ic{font-size:15px;line-height:1}
+  .rbtn:hover{background:var(--panel-hover);color:var(--text)}
+  .rbtn.on{background:var(--accent-weak);color:var(--accent-text)}
+  .rspacer{flex:1}
+  .top{grid-area:top;display:flex;align-items:center;gap:10px;padding:0 14px;border-bottom:1px solid var(--border);background:var(--bg)}
+  .top .title{font-weight:700}
+  .spacer{flex:1}
+  .body{grid-area:body;overflow:auto;padding:16px 18px}
+
+  .chip{font-size:11px;padding:2px 8px;border-radius:var(--pill);font-weight:600}
+  .chip.run{background:var(--warnbg);color:var(--warn)}
+  .chip.ok{background:var(--okbg);color:var(--ok)}
+  .chip.block{background:#2a1618;color:var(--fail)}
+  .repo-pill{display:inline-flex;align-items:center;gap:5px;font-family:var(--mono);font-size:12px;
+             padding:3px 10px;border-radius:var(--pill);background:var(--panel-hover);border:1px solid var(--border);color:var(--text)}
+  select{font-family:var(--mono);font-size:12px;background:var(--panel-hover);color:var(--text);
+         border:1px solid var(--border-strong);border-radius:var(--radius-sm);padding:3px 8px}
+  .btn{font-size:12px;border:1px solid var(--border-strong);background:var(--card);color:var(--text);
+       border-radius:var(--radius-sm);padding:4px 10px;cursor:pointer;font-weight:600}
+  .btn.primary{background:var(--accent);border-color:transparent;color:#fff}
+  .muted{color:var(--muted)} .faint{color:var(--faint)}
+  h3{font-size:13px;margin:0 0 10px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;font-weight:700}
+  .list{display:flex;flex-direction:column;gap:6px}
+  .row{display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--card)}
+  .row .grow{flex:1}
+  .sesrow{display:flex;align-items:center;gap:10px;padding:8px 10px;border-bottom:1px solid var(--border)}
+  .srepo{font-family:var(--mono);font-size:11px;color:var(--accent-text);background:var(--accent-weak);padding:1px 7px;border-radius:var(--pill)}
+  .tabs{display:flex;gap:2px;border-bottom:1px solid var(--border);margin-bottom:14px}
+  .tab{padding:7px 14px;font-size:13px;color:var(--muted);border-bottom:2px solid transparent;cursor:pointer}
+  .tab.on{color:var(--text);border-bottom-color:var(--accent);font-weight:600}
+  .note{margin-top:12px;font-size:12px;color:var(--faint);border-left:2px solid var(--border-strong);padding-left:10px}
+  .ws-head{display:flex;align-items:center;gap:8px;margin-bottom:12px}
+  .back{color:var(--muted);cursor:pointer;font-size:13px}
+  .legend{font-family:var(--mono);font-size:11px;color:var(--faint);margin-top:10px}
+</style>
+</head>
+<body>
+  <h1>Loop Harness — repo scoping: 4 front-end options</h1>
+  <p class="lede">Shared goal in every option: <strong>Sessions is global</strong> (one dashboard across all repos, repo shown + searchable), while <strong>Loops / Knowledge / Experts are per-repo</strong>. The difference is how the UI expresses "which repo am I managing." Repo switchers and tabs below are clickable.</p>
+
+  <!-- ================= OPTION A ================= -->
+  <section class="opt">
+    <div class="opt-head">
+      <h2><span class="tag">Option A</span>Topbar repo switcher</h2>
+      <p>One "active repo" selector in the top bar scopes Loops/Knowledge/Experts. Sessions ignores it and always shows all repos. Simplest — one global switcher.</p>
+    </div>
+    <div class="opt-body">
+      <div class="app" id="appA">
+        <div class="rail">
+          <div class="brand">LH</div>
+          <div class="rbtn" data-a-nav="sessions">⧉<span>Sessions</span></div>
+          <div class="rbtn on" data-a-nav="loops">↻<span>Loops</span></div>
+          <div class="rbtn" data-a-nav="knowledge">▤<span>Knowledge</span></div>
+          <div class="rbtn" data-a-nav="experts">☺<span>Experts</span></div>
+          <div class="rspacer"></div>
+          <div class="rbtn">⚙<span>Settings</span></div>
+        </div>
+        <div class="top">
+          <span class="title" id="aTitle">Loops</span>
+          <span class="spacer"></span>
+          <select id="aRepo" onchange="aRender()">
+            <option>web-app</option><option>api</option><option>infra</option>
+          </select>
+          <button class="btn primary">+ New</button>
+        </div>
+        <div class="body" id="aBody"></div>
+      </div>
+      <div class="note">Trade-off: one place to switch, but Sessions being global while other tabs follow the switcher can surprise ("why didn't Sessions change?").</div>
+    </div>
+  </section>
+
+  <!-- ================= OPTION B ================= -->
+  <section class="opt">
+    <div class="opt-head">
+      <h2><span class="tag">Option B</span>Per-view repo filter</h2>
+      <p>No global "active repo." Each of Loops/Knowledge/Experts carries its own repo dropdown; Sessions has one too, defaulting to "all." Explicit, no hidden state.</p>
+    </div>
+    <div class="opt-body">
+      <div class="app">
+        <div class="rail">
+          <div class="brand">LH</div>
+          <div class="rbtn on">⧉<span>Sessions</span></div>
+          <div class="rbtn">↻<span>Loops</span></div>
+          <div class="rbtn">▤<span>Knowledge</span></div>
+          <div class="rbtn">☺<span>Experts</span></div>
+          <div class="rspacer"></div>
+          <div class="rbtn">⚙<span>Settings</span></div>
+        </div>
+        <div class="top"><span class="title">Sessions</span><span class="spacer"></span>
+          <select><option>repo: all</option><option>web-app</option><option>api</option></select>
+          <input style="background:var(--panel-hover);border:1px solid var(--border-strong);color:var(--text);border-radius:7px;padding:3px 8px;font-size:12px" placeholder="search…"/>
+        </div>
+        <div class="body">
+          <div class="sesrow"><span class="srepo">web-app</span><span class="grow">fix the auth bug</span><span class="chip run">running</span></div>
+          <div class="sesrow"><span class="srepo">api</span><span class="grow">add /orders endpoint</span><span class="chip block">blocked</span></div>
+          <div class="sesrow"><span class="srepo">web-app</span><span class="grow">tidy settings screen</span><span class="chip ok">done</span></div>
+          <div class="note">On Loops/Knowledge/Experts the same pattern: a <span class="repo-pill">repo ▾</span> at the top-right of each view, remembered per view.</div>
+        </div>
+      </div>
+      <div class="note">Trade-off: nothing hidden, Sessions is naturally "all" — but you set the repo separately in each view.</div>
+    </div>
+  </section>
+
+  <!-- ================= OPTION C ================= -->
+  <section class="opt">
+    <div class="opt-head">
+      <h2><span class="tag">Option C</span>Repo picker atop the rail (workspace switcher)</h2>
+      <p>A workspace selector (VS Code / Slack style) at the very top of the left rail sets the repo for Loops/Knowledge/Experts. Sessions is marked "all repos." Strong sense of place.</p>
+    </div>
+    <div class="opt-body">
+      <div class="app" style="grid-template-columns:116px 1fr">
+        <div class="rail">
+          <div class="brand">LH</div>
+          <select id="cRepo" onchange="cRender()" style="margin-bottom:8px">
+            <option>web-app</option><option>api</option><option>infra</option>
+          </select>
+          <div class="rbtn" data-c-nav="sessions">⧉<span>Sessions ·</span></div>
+          <div class="rbtn on" data-c-nav="loops">↻<span>Loops</span></div>
+          <div class="rbtn" data-c-nav="knowledge">▤<span>Knowledge</span></div>
+          <div class="rbtn" data-c-nav="experts">☺<span>Experts</span></div>
+          <div class="rspacer"></div>
+          <div class="rbtn">⚙<span>Settings</span></div>
+        </div>
+        <div class="top"><span class="title" id="cTitle">Loops</span><span class="spacer"></span>
+          <span class="repo-pill" id="cPill">web-app</span><button class="btn primary">+ New</button></div>
+        <div class="body" id="cBody"></div>
+      </div>
+      <div class="note">The "·" on Sessions marks it as spanning all repos regardless of the rail picker. Trade-off: clearest "which repo" cue, but the biggest change to the rail.</div>
+    </div>
+  </section>
+
+  <!-- ================= OPTION D ================= -->
+  <section class="opt">
+    <div class="opt-head">
+      <h2><span class="tag">Option D</span>Global monitor + per-repo workspace drill-in</h2>
+      <p>Sessions stays the landing page (all repos). A "Repos" rail item lists repos; opening one is a workspace with its Loops/Knowledge/Experts as tabs. Cleanest monitor-vs-workspace split.</p>
+    </div>
+    <div class="opt-body">
+      <div class="app">
+        <div class="rail">
+          <div class="brand">LH</div>
+          <div class="rbtn" data-d-nav="sessions" id="dNavSes">⧉<span>Sessions</span></div>
+          <div class="rbtn on" data-d-nav="repos" id="dNavRepos">▣<span>Repos</span></div>
+          <div class="rspacer"></div>
+          <div class="rbtn">⚙<span>Settings</span></div>
+        </div>
+        <div class="top"><span class="title" id="dTitle">Repos</span><span class="spacer"></span></div>
+        <div class="body" id="dBody"></div>
+      </div>
+      <div class="note">Sessions = cross-repo monitor; management always happens inside a repo workspace. Trade-off: cleanest separation, but one extra level of navigation to reach a repo's loops.</div>
+    </div>
+  </section>
+
+<script>
+  const loops = {
+    "web-app":["implement-an-issue","fix-the-bug","tidy-ui"],
+    "api":["implement-an-issue","add-endpoint","migrate-db"],
+    "infra":["patch-terraform","rotate-secrets"]
+  };
+  const li = arr => `<div class="list">${arr.map(n=>`<div class="row"><span class="grow">▸ ${n}</span><span class="chip ok">loop</span></div>`).join("")}</div>`;
+
+  /* Option A */
+  function aRender(){
+    const repo = document.getElementById("aRepo").value;
+    const nav = document.querySelector("#appA .rbtn.on")?.dataset.aNav || "loops";
+    document.getElementById("aTitle").textContent = nav[0].toUpperCase()+nav.slice(1);
+    const b = document.getElementById("aBody");
+    if(nav==="sessions"){
+      b.innerHTML = `<div class="faint" style="margin-bottom:8px">Sessions · all repos (switcher ignored here)</div>
+        <div class="sesrow"><span class="srepo">web-app</span><span class="grow">fix the auth bug</span><span class="chip run">running</span></div>
+        <div class="sesrow"><span class="srepo">api</span><span class="grow">add /orders endpoint</span><span class="chip block">blocked</span></div>`;
+    } else if(nav==="loops"){
+      b.innerHTML = `<h3>Loops — ${repo}</h3>${li(loops[repo])}`;
+    } else if(nav==="knowledge"){
+      b.innerHTML = `<h3>Knowledge — ${repo}</h3><div class="list"><div class="row"><span class="grow">convention · prefer composition</span></div><div class="row"><span class="grow">pitfall · N+1 in orders query</span></div></div>`;
+    } else {
+      b.innerHTML = `<h3>Experts — ${repo}</h3><div class="list"><div class="row"><span class="grow">☺ coder</span></div><div class="row"><span class="grow">☺ skeptic-reviewer</span></div></div>`;
+    }
+  }
+  document.querySelectorAll("#appA .rbtn[data-a-nav]").forEach(el=>el.onclick=()=>{
+    document.querySelectorAll("#appA .rbtn").forEach(x=>x.classList.remove("on"));
+    el.classList.add("on"); aRender();
+  });
+  aRender();
+
+  /* Option C */
+  function cRender(){
+    const repo = document.getElementById("cRepo").value;
+    document.getElementById("cPill").textContent = repo;
+    const nav = document.querySelector('[data-c-nav].on')?.dataset.cNav || "loops";
+    document.getElementById("cTitle").textContent = nav[0].toUpperCase()+nav.slice(1);
+    const b = document.getElementById("cBody");
+    if(nav==="sessions"){
+      b.innerHTML = `<div class="faint" style="margin-bottom:8px">Sessions · all repos</div>
+        <div class="sesrow"><span class="srepo">web-app</span><span class="grow">fix the auth bug</span><span class="chip run">running</span></div>
+        <div class="sesrow"><span class="srepo">api</span><span class="grow">add /orders endpoint</span><span class="chip block">blocked</span></div>`;
+    } else if(nav==="loops"){ b.innerHTML = `<h3>Loops — ${repo}</h3>${li(loops[repo])}`; }
+    else if(nav==="knowledge"){ b.innerHTML = `<h3>Knowledge — ${repo}</h3><div class="list"><div class="row"><span class="grow">convention · prefer composition</span></div></div>`; }
+    else { b.innerHTML = `<h3>Experts — ${repo}</h3><div class="list"><div class="row"><span class="grow">☺ coder</span></div></div>`; }
+  }
+  document.querySelectorAll('[data-c-nav]').forEach(el=>el.onclick=()=>{
+    document.querySelectorAll('[data-c-nav]').forEach(x=>x.classList.remove("on"));
+    el.classList.add("on"); cRender();
+  });
+  cRender();
+
+  /* Option D */
+  let dTab = "Loops";
+  function dRepos(){
+    document.getElementById("dTitle").textContent = "Repos";
+    document.getElementById("dBody").innerHTML =
+      `<h3>Repositories</h3><div class="list">
+        ${Object.keys(loops).map(r=>`<div class="row" onclick="dOpen('${r}')" style="cursor:pointer"><span class="grow">▣ ${r}</span><span class="faint">${loops[r].length} loops</span><span class="btn">open →</span></div>`).join("")}
+      </div>`;
+  }
+  function dSessions(){
+    document.getElementById("dTitle").textContent = "Sessions";
+    document.getElementById("dBody").innerHTML =
+      `<div class="faint" style="margin-bottom:8px">12 sessions · 3 repos · all</div>
+       <div class="sesrow"><span class="srepo">web-app</span><span class="grow">fix the auth bug</span><span class="chip run">running</span></div>
+       <div class="sesrow"><span class="srepo">api</span><span class="grow">add /orders endpoint</span><span class="chip block">blocked</span></div>
+       <div class="sesrow"><span class="srepo">infra</span><span class="grow">rotate secrets</span><span class="chip ok">done</span></div>`;
+  }
+  function dOpen(repo){
+    document.getElementById("dTitle").textContent = repo;
+    const tabs = ["Loops","Knowledge","Experts"];
+    const content = dTab==="Loops" ? li(loops[repo])
+      : dTab==="Knowledge" ? `<div class="list"><div class="row"><span class="grow">convention · prefer composition</span></div></div>`
+      : `<div class="list"><div class="row"><span class="grow">☺ coder</span></div></div>`;
+    document.getElementById("dBody").innerHTML =
+      `<div class="ws-head"><span class="back" onclick="dRepos()">◂ Repos</span><strong>${repo}</strong></div>
+       <div class="tabs">${tabs.map(t=>`<span class="tab ${t===dTab?'on':''}" onclick="dTab='${t}';dOpen('${repo}')">${t}</span>`).join("")}</div>
+       ${content}`;
+    window._dRepo = repo;
+  }
+  document.getElementById("dNavRepos").onclick=()=>{setDNav("repos");dRepos();};
+  document.getElementById("dNavSes").onclick=()=>{setDNav("sessions");dSessions();};
+  function setDNav(n){document.querySelectorAll('[data-d-nav]').forEach(x=>x.classList.toggle("on",x.dataset.dNav===n));}
+  dRepos();
+</script>
+</body>
+</html>
