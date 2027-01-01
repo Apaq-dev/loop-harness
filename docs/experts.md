@@ -6,20 +6,23 @@
 > copies in sync.
 
 An **expert** is a reusable agent persona: a saved system prompt plus accumulating
-**memory**. When a recipe role's `id` matches an expert's `id`, that expert's
-prompt and its most relevant memory are injected into the agent for that step.
-Experts keep durable judgment (conventions, landmines, review standards) out of
-recipes and reusable across them. This reference is self-contained — everything
-needed to create and seed experts, especially **via the MCP tools**, is here.
+**memory**. When a recipe role's `id` matches an expert's **role id** (in the same
+repo), that expert's prompt and its most relevant memory are injected into the
+agent for that step. Experts keep durable judgment (conventions, landmines, review
+standards) out of recipes and reusable across them. Experts are **scoped per repo**
+— two repos can each define their own `coder`. This reference is self-contained —
+everything needed to create and seed experts, especially **via the MCP tools**, is here.
 
-## The one binding: id == role id
-The *only* link between an expert and a recipe is the id. Set the expert's `id` to
-the recipe role id it should back (e.g. `monolith-coder`). Nothing else connects
-them. If you save an expert with an empty id, a random UUID is generated and it
-will match no role — so always set `id`.
+## The one binding: role_id == recipe role id
+The *only* link between an expert and a recipe is the **role id**. Set the expert's
+`role_id` to the recipe role id it should back (e.g. `monolith-coder`), within the
+right repo. The expert also has an opaque surrogate `id` (memory is keyed by it)
+that the app assigns — you don't set it. Nothing else connects an expert to a recipe.
 
 ## The expert record (fields)
-- `id` — the binding key; set it to the recipe role id. Upserts on this.
+- `role_id` — the binding key; set it to the recipe role id. Unique per repo; upserts on (repo, role_id).
+- `id` — an opaque surrogate key assigned by the app (memory is stored under it). Leave empty when creating.
+- `repo_id` — the repo this expert belongs to (set from the repo workspace / MCP `repo`).
 - `name` (required) — display name; also shown to the agent as `# Expert: <name>`.
 - `domain` (optional) — free-form category label (e.g. `java-monolith`); organizational only.
 - `system_prompt` (optional) — the persona/instructions injected for matching steps.

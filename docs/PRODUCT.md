@@ -49,15 +49,24 @@ the harness owns the retry loop, the isolation, and the record.
 
 | Concept | What it is |
 | --- | --- |
-| **Session** | One execution of a recipe (or a free chat). Persists logs, git diff, cost/tokens, status; survives restarts; resumable mid-loop. |
-| **Recipe (loop)** | A YAML file: ordered **phases** of **agent**, **gate**, and **wait** steps. |
+| **Repo** | A registered local git checkout. Loops, knowledge and experts are scoped **per repo**; **Sessions** spans all repos, **Repos** is the per-repo workspace. |
+| **Session** | One execution of a recipe against one repo (or a free chat). Persists logs, git diff, cost/tokens, status; survives restarts; resumable mid-loop. |
+| **Recipe (loop)** | A YAML file in `recipes/<repo>/`: ordered **phases** of **agent**, **gate**, and **wait** steps. Belongs to a repo. |
 | **Gate** | A pass/fail check — a shell command (e.g. `npm test`), or an external GitLab-MR check that polls the pipeline + review threads. |
 | **Checkpoint (`wait`)** | A human pause point inside a recipe. |
-| **Expert** | A reusable agent persona (system prompt + persistent memory); a recipe role inherits it by matching `id`. |
-| **Knowledge** | Per-project memory, retrieved and injected into agent prompts. |
-| **Worktree** | Each session runs in its own git worktree + branch, so concurrent runs never collide. |
+| **Expert** | A reusable agent persona (system prompt + persistent memory), belonging to a repo; a recipe role inherits it by matching its **role id**. Two repos can each have their own `coder`. |
+| **Knowledge** | Per-repo memory, retrieved and injected into agent prompts. |
+| **Worktree** | Each session runs in its own git worktree + branch (cut from its repo), so concurrent runs never collide. |
 
 ---
+
+## Working across repos
+
+**Sessions** is a global monitor: every run across every repo, each card tagged with its repo,
+searchable and counted ("· N repos"). **Repos** is where you manage a repo's own **loops**,
+**knowledge** and **experts** — pick a repo, then its Loops / Knowledge / Experts tabs. Register
+repos in **Settings**; starting a new session picks the repo (preselecting your last-used) and
+filters the loop list to it. A loop lives in `recipes/<repo>/` and runs against its own repo.
 
 ## The session experience
 
@@ -70,7 +79,8 @@ Open a session and you see **where it is right now**:
   diff), *Artifacts* (files a step emitted — reports, charts, HTML), *Metrics*, and *Config*
   (the exact recipe snapshot the run used).
 - **Titles & search** — give a session a human title (or let a run set one via `.loop/title.txt`);
-  the list shows `title · task` and a search box filters by title, task, or branch.
+  the list shows `title · task` with a repo pill, and a search box filters by title, task, branch,
+  or repo.
 
 Everything is on disk, so sessions survive a restart; a run interrupted by a crash is marked and
 can be **resumed mid-loop** with its agent threads and budget intact.

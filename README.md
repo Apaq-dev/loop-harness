@@ -76,35 +76,40 @@ nix develop . --command cargo test --manifest-path src-tauri/Cargo.toml --lib
 1. Launch the app. The topbar shows your target repo and `claude` status; a **setup banner**
    appears until the essentials are configured.
 2. Open **Settings**:
-   - **Local repository** — pick your git repo. Every session runs in an isolated git **worktree**
-     created from it, so parallel runs never collide and you never choose a folder per run.
-   - **Recipes folder** — where recipe `*.yaml` files live.
+   - **Repositories** — register one or more local git repos. Each session runs in an isolated
+     git **worktree** cut from its repo, so parallel runs never collide. Loops, knowledge and
+     experts are scoped **per repo**; the session picker preselects your last-used one.
+   - **Recipes folder** — where recipe files live, in per-repo subfolders (`recipes/<repo>/*.yaml`).
    - **Worktree folder** — where per-session worktrees are created (blank = `<app-data>/worktrees`); point it at a fast local disk for large repos. Deleting a session removes its worktree + on-disk logs; a finished session can also have its worktree removed from the detail view.
    - **Editor command** — used by "Open in editor" (`code`, `cursor`, `subl`, …).
    - **Crash recovery** — auto-resume interrupted sessions on launch (on by default).
    - **GitLab** — connect a token (stored in the OS keychain, never in the DB) for the MR gate.
    - **Control from Claude Code (MCP)** — enable + port (default `4319`); shows the connect command.
    - **Appearance** — light / dark.
-3. On the **Loops** tab, click **"Write docs + example"** to scaffold `RECIPES.md`, `EXPERTS.md`,
-   and example recipes (`implement-an-issue.yaml`, `babysit-mr.yaml`, `advanced-issue-java.yaml`,
-   and `artifacts-demo.yaml` — a no-agent run that fills the Artifacts tab with one of every type)
-   into your recipes folder.
-4. On **Sessions**, hit **＋ New**, pick a loop, type the task, and **Start**. Watch it on the
-   dashboard (Blocked / Running / Recent); drill into any session for live logs, the diff, and
-   Resume / Continue / Stop.
+3. Open **Repos**, pick a repo, and on its **Loops** tab click **"Write docs + example"** to
+   scaffold `RECIPES.md`, `EXPERTS.md`, and example recipes (`implement-an-issue.yaml`,
+   `babysit-mr.yaml`, `advanced-issue-java.yaml`, and `artifacts-demo.yaml` — a no-agent run that
+   fills the Artifacts tab with one of every type) into that repo's subfolder.
+4. On **Sessions**, hit **＋ New**, pick the repo + loop, type the task, and **Start**. Watch it on
+   the dashboard (Blocked / Running / Recent, each tagged with its repo); drill into any session for
+   live logs, the diff, and Resume / Continue / Stop.
 
 ---
 
 ## Concepts
 
-- **Session** — one execution of a loop (or a free Claude-Code chat). Persists logs, the git diff,
-  cost/tokens, and status; survives app restarts and can be resumed mid-loop.
-- **Loop (recipe)** — a YAML file: ordered **phases**. A plain phase runs its steps once; a `loop:`
-  phase repeats until its **gate** passes (or a budget trips). Steps are **agent** steps (a role +
-  prompt), **gate** steps (a shell command, or a GitLab-MR check), or **wait** checkpoints.
-- **Expert** — a reusable agent persona (system prompt + persistent **memory**). A recipe role
-  whose `id` matches an expert inherits its prompt and memory automatically.
-- **Knowledge** — per-project memory, retrieved and injected into agent prompts.
+- **Repo** — a registered local git checkout. Loops, knowledge and experts are scoped **per repo**;
+  the **Sessions** view spans every repo, while the **Repos** view is the per-repo workspace.
+- **Session** — one execution of a loop (or a free Claude-Code chat), against one repo. Persists
+  logs, the git diff, cost/tokens, and status; survives app restarts and can be resumed mid-loop.
+- **Loop (recipe)** — a YAML file in `recipes/<repo>/`: ordered **phases**. A plain phase runs its
+  steps once; a `loop:` phase repeats until its **gate** passes (or a budget trips). Steps are
+  **agent** steps (a role + prompt), **gate** steps (a shell command, or a GitLab-MR check), or
+  **wait** checkpoints.
+- **Expert** — a reusable agent persona (system prompt + persistent **memory**), belonging to a
+  repo. A recipe role whose id matches the expert's **role id** inherits its prompt and memory;
+  two repos can each define their own `coder`, `reviewer`, etc.
+- **Knowledge** — per-repo memory, retrieved and injected into agent prompts.
 
 ---
 
@@ -118,7 +123,7 @@ has it on the machine that runs the work. Shape:
 
 ```yaml
 name: Implement an issue
-# working_dir: /path/to/repo        # defaults to the repo set in Settings
+# working_dir: /path/to/repo        # optional override; defaults to the loop's repo
 test: npm test                       # default command for `gate: tests`
 
 roles:
@@ -173,8 +178,9 @@ claude mcp add --transport http loop-harness http://127.0.0.1:4319/mcp
 Then, from Claude Code, you can drive the harness. Tools:
 
 - **Loops:** `loops_list`, `loops_get`, `loops_save` (create/improve a recipe), `loops_delete`
-- **Sessions:** `sessions_start`, `sessions_list`, `sessions_get` (progress + log tail),
-  `sessions_continue`, `sessions_stop`, `sessions_resume`
+- **Sessions:** `sessions_start` (pass `repo` — label or path — when the same loop name exists in
+  more than one repo), `sessions_list`, `sessions_get` (progress + log tail), `sessions_continue`,
+  `sessions_stop`, `sessions_resume`
 - **Experts:** `experts_list`, `experts_save`, `experts_delete`
 - **Knowledge:** `knowledge_add`, `knowledge_list` (seed/grow an expert's or project's memory)
 - **MCP:** `mcp_servers_list` (the server names a role's `mcp:` can select)
@@ -205,7 +211,7 @@ loop for THIS repository. Work in these steps:
    `allow:` scoping, that gates run in bash and that state passes between steps
    via files in the worktree, not variables). Then call `loops_get` with name
    `advanced-issue-java` to read the template recipe. If that returns nothing,
-   stop and tell me to click "Write docs + example" on the Loops tab first.
+   stop and tell me to click "Write docs + example" on the repo's Loops tab (under **Repos**) first.
 
 2. Ask me — do not guess — for: the repo path; the build/test tool and commands
    (e.g. Maven/Gradle/npm); how to run a *targeted subset* of tests for one

@@ -10,7 +10,8 @@ self-contained: everything you need to author a working loop — the file format
 every placeholder, and how a loop actually executes — is here. You do not need
 the app's source code.
 
-Each `*.yaml` file in the recipes folder is one **recipe**: an ordered list of
+Each `*.yaml` file in a repo's recipes subfolder (`recipes/<repo>/`) is one
+**recipe**: an ordered list of
 **phases**, each phase a list of small, prompt-first **steps**. Edit a file, then
 click **Reload** in the app (or save via the `loops_save` MCP tool, which
 validates it). Starting a session also reloads recipes from their files first, so
@@ -25,8 +26,9 @@ These are the execution facts that decide what your YAML can and cannot do.
 ### Where it runs — one git worktree per session
 When you start a session, the harness creates a **fresh git worktree** of your
 repo and runs the whole loop there, on a branch `loop/<id>`:
-- The base repo is chosen as: the recipe's `working_dir`, else the repo set in
-  **Settings → Local repository**, else the app's current directory.
+- The base repo is chosen as: the recipe's `working_dir`, else the **repo the loop
+  belongs to** (the one whose `recipes/<repo>/` subfolder it lives in), else the
+  last-used repo from **Settings → Repositories**.
 - **One worktree per session** — created once, before any phase runs. It is
   **not** per phase and **not** per loop iteration: every phase, every iteration,
   and every step of that session share the same worktree, so edits **accumulate**
@@ -112,9 +114,9 @@ object to bind launch placeholders (e.g. `mr_iid`).
 ---
 
 ## 2. Top-level keys
-- `name` (required): recipe name (also how it's matched on reload).
-- `working_dir`: the base repo the session's worktree is cut from. Optional;
-  defaults to the Settings repo.
+- `name` (required): recipe name (also how it's matched on reload, within its repo).
+- `working_dir`: an explicit base-repo override for the session's worktree. Optional;
+  defaults to the repo the loop belongs to.
 - `model`: default model for agent steps (e.g. `sonnet`, `opus`). Optional.
 - `test`: default test command; run by any step written as `gate: tests`.
 - `roles`: optional. If omitted, three defaults exist: `planner` (plan mode,
@@ -123,7 +125,7 @@ object to bind launch placeholders (e.g. `mr_iid`).
 
 ```yaml
 name: Implement an issue
-working_dir: /path/to/repo      # optional; defaults to Settings repo
+working_dir: /path/to/repo      # optional; defaults to the loop's repo
 model: sonnet                   # optional default for agent steps
 test: npm test                  # what `gate: tests` runs
 roles: [ ... ]
