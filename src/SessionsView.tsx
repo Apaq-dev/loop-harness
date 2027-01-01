@@ -3,7 +3,7 @@ import { api, type ArtifactRecord, type SessionDetail } from "./api";
 import { SessionGraph } from "./SessionGraph";
 import { WorktreeBar } from "./WorktreeBar";
 import { classifyLogLine, LOG_KIND_CLASS } from "./logfmt";
-import type { Step as StepT } from "./types";
+import type { Step as StepT, PipelineDefinition, Termination } from "./types";
 
 function when(ts: string | null): string {
   return ts ? new Date(ts).toLocaleString() : "—";
@@ -157,10 +157,70 @@ export function SessionDetailView({ detail, onChanged, tab: tabProp, onTab }: { 
 
         {tab === "metrics" && <SessionMetrics detail={detail} />}
 
-        {tab === "config" && (
-          <pre className="snapshot">{JSON.stringify(detail.snapshot, null, 2)}</pre>
-        )}
+        {tab === "config" && <ConfigView snapshot={detail.snapshot} />}
       </div>
+    </div>
+  );
+}
+
+/** The run's recipe snapshot as a readable summary, with a raw-JSON toggle +
+ *  copy (the raw blob was unsearchable and hard to scan). (UX-M6) */
+function ConfigView({ snapshot }: { snapshot: PipelineDefinition }) {
+  const [raw, setRaw] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const json = JSON.stringify(snapshot, null, 2);
+  const budget = (t: Termination) =>
+    [
+      t.max_iterations != null ? `≤${t.max_iterations} iters` : null,
+      t.cost_budget_usd != null ? `≤$${t.cost_budget_usd}` : null,
+      t.token_budget != null ? `≤${t.token_budget} tok` : null,
+      t.time_budget_secs != null ? `≤${t.time_budget_secs}s` : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  return (
+    <div>
+      <div className="row" style={{ gap: 8, marginBottom: 10 }}>
+        <span className="muted">The exact recipe snapshot this run used.</span>
+        <span className="spacer" />
+        <button
+          className="iconbtn"
+          onClick={() => navigator.clipboard.writeText(json).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }).catch(() => {})}
+        >
+          {copied ? "copied ✓" : "copy JSON"}
+        </button>
+        <button className="iconbtn" onClick={() => setRaw((r) => !r)}>{raw ? "summary" : "raw JSON"}</button>
+      </div>
+      {raw ? (
+        <pre className="snapshot">{json}</pre>
+      ) : (
+        <div className="cfg">
+          <div className="cfg-row"><span className="cfg-k">name</span><span>{snapshot.name}</span></div>
+          {snapshot.default_model && <div className="cfg-row"><span className="cfg-k">model</span><span>{snapshot.default_model}</span></div>}
+          {snapshot.working_dir && <div className="cfg-row"><span className="cfg-k">working dir</span><span className="mono">{snapshot.working_dir}</span></div>}
+          {snapshot.roles.length > 0 && <div className="cfg-row"><span className="cfg-k">roles</span><span>{snapshot.roles.map((r) => r.id).join(", ")}</span></div>}
+          <div className="cfg-steps">
+            {snapshot.steps.map((s) => (
+              <div key={s.id} className="cfg-step">
+                <div className="row" style={{ gap: 8 }}>
+                  <span className={`badge step-${s.kind.type}`}>{s.kind.type}</span>
+                  <strong>{s.name}</strong>
+                  {s.kind.type === "loop" && <span className="muted" style={{ fontSize: 12 }}>{budget(s.kind.termination)}</span>}
+                </div>
+                {(s.kind.type === "loop" || s.kind.type === "parallel") && (
+                  <div className="cfg-children">
+                    {(s.kind as { steps: StepT[] }).steps.map((c) => (
+                      <span key={c.id} className="cfg-child">
+                        <span className={`badge step-${c.kind.type}`}>{c.kind.type}</span> {c.name}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
