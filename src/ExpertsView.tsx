@@ -7,6 +7,7 @@ const MEM_KINDS = ["convention", "fix", "pitfall", "pref"];
 function blankExpert(): Expert {
   return {
     id: "",
+    role_id: "",
     name: "",
     domain: "",
     system_prompt: "",
@@ -116,13 +117,22 @@ export function ExpertsView() {
               <button className="btn primary" onClick={save}>Save</button>
               {draft.id && <button onClick={remove}>Delete</button>}
               <span className="spacer" />
-              {draft.id && <code className="rid">role id: {draft.id}</code>}
               {error && <span className="err">{error}</span>}
             </div>
 
-            <label className="field"><span>Name</span>
-              <input value={draft.name} onChange={(e) => set({ name: e.target.value })} />
-            </label>
+            <div className="row" style={{ maxWidth: 540, gap: 8 }}>
+              <label className="field"><span>Role id</span>
+                <input
+                  className="mono"
+                  value={draft.role_id}
+                  placeholder="e.g. coder"
+                  onChange={(e) => set({ role_id: e.target.value })}
+                />
+              </label>
+              <label className="field grow"><span>Name</span>
+                <input value={draft.name} onChange={(e) => set({ name: e.target.value })} />
+              </label>
+            </div>
             <div className="row" style={{ maxWidth: 540, gap: 8 }}>
               <label className="field grow"><span>Domain</span>
                 <input value={draft.domain ?? ""} placeholder="e.g. database migrations" onChange={(e) => set({ domain: e.target.value })} />

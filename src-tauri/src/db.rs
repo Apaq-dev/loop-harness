@@ -203,6 +203,16 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE sessions ADD COLUMN repo_id TEXT;
     ALTER TABLE experts  ADD COLUMN repo_id TEXT;
     "#,
+    // v16: experts get a stable surrogate `id` (PK, already present) + a separate
+    // `role_id` (the name recipe roles match on), unique per repo. Backfill
+    // role_id from the old id (which was the role name), so `memory_key(id)` —
+    // and thus existing expert memory — is unchanged. Lets two repos each define
+    // a `coder`. (multi-repo: composite expert identity)
+    r#"
+    ALTER TABLE experts ADD COLUMN role_id TEXT;
+    UPDATE experts SET role_id = id WHERE role_id IS NULL;
+    CREATE UNIQUE INDEX idx_experts_repo_role ON experts (repo_id, role_id);
+    "#,
 ];
 
 /// Open the database, enable foreign keys, and apply any pending migrations.

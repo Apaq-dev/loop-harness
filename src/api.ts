@@ -140,11 +140,14 @@ export interface PixelArt {
 
 export interface Expert {
   id: string;
+  /** The id a recipe role references to inherit this expert (unique per repo). */
+  role_id: string;
   name: string;
   domain?: string | null;
   system_prompt?: string | null;
   model?: string | null;
   permission_mode: string;
+  repo_id?: string | null;
   created_at: string;
 }
 

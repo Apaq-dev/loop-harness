@@ -476,7 +476,8 @@ fn experts_save(st: &McpState, args: &Value) -> Result<String, String> {
         a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect::<Vec<String>>()
     });
     let expert = Expert {
-        id: g("id").unwrap_or_default(),
+        id: String::new(), // backend assigns the surrogate; `id` arg is the role
+        role_id: g("id").unwrap_or_default(),
         name: g("name").ok_or("name required")?,
         domain: g("domain"),
         system_prompt: g("system_prompt"),
@@ -488,8 +489,8 @@ fn experts_save(st: &McpState, args: &Value) -> Result<String, String> {
     };
     let saved = experts::save_expert(st.app.state::<Db>(), expert)?;
     Ok(format!(
-        "Saved expert '{}' (id {}). A recipe role with id '{}' now inherits its prompt + memory.",
-        saved.name, saved.id, saved.id
+        "Saved expert '{}'. A recipe role with id '{}' now inherits its prompt + memory.",
+        saved.name, saved.role_id
     ))
 }
 

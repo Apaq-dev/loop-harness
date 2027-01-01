@@ -14,7 +14,13 @@ use crate::knowledge;
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Expert {
+    /// Stable surrogate key (memory is stored under `expert:<id>`). Assigned by
+    /// the backend; the UI treats it as opaque.
     pub id: String,
+    /// The id a recipe role references to inherit this expert (e.g. `coder`),
+    /// unique within a repo.
+    #[serde(default)]
+    pub role_id: String,
     pub name: String,
     #[serde(default)]
     pub domain: Option<String>,
@@ -56,7 +62,7 @@ pub(crate) fn role_defaults(
     use crate::model::PermissionMode;
     let expert = conn
         .query_row(
-            &format!("SELECT {COLS} FROM experts WHERE id = ?1 {REPO_FILTER}"),
+            &format!("SELECT {COLS} FROM experts WHERE {BY_ROLE}"),
             params![role_id, repo_id],
             row,
         )
@@ -75,31 +81,32 @@ pub(crate) fn role_defaults(
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Expert> {
     Ok(Expert {
         id: r.get(0)?,
-        name: r.get(1)?,
-        domain: r.get(2)?,
-        system_prompt: r.get(3)?,
-        model: r.get(4)?,
-        permission_mode: r.get(5)?,
+        role_id: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+        name: r.get(2)?,
+        domain: r.get(3)?,
+        system_prompt: r.get(4)?,
+        model: r.get(5)?,
+        permission_mode: r.get(6)?,
         mcp: r
-            .get::<_, Option<String>>(6)?
+            .get::<_, Option<String>>(7)?
             .and_then(|s| serde_json::from_str(&s).ok()),
-        repo_id: r.get(7)?,
-        created_at: r.get(8)?,
+        repo_id: r.get(8)?,
+        created_at: r.get(9)?,
     })
 }
 
-const COLS: &str = "id, name, domain, system_prompt, model, permission_mode, mcp_json, repo_id, created_at";
+const COLS: &str = "id, role_id, name, domain, system_prompt, model, permission_mode, mcp_json, repo_id, created_at";
 
-/// SQL fragment: this expert applies to `repo` (or is a legacy repo-less one).
-/// `?2` bound to the repo id (or NULL to match any).
-const REPO_FILTER: &str = "AND (?2 IS NULL OR repo_id = ?2 OR repo_id IS NULL)";
+/// Find an expert by the role a recipe references, within a repo. `?1` = role_id,
+/// `?2` = repo id (NULL matches legacy repo-less experts).
+const BY_ROLE: &str = "role_id = ?1 AND (?2 IS NULL OR repo_id = ?2 OR repo_id IS NULL)";
 
 /// Build the injectable context for an agent step whose role matches an expert:
 /// the expert's system prompt followed by its most relevant memory.
 pub(crate) fn context_for(conn: &Connection, repo_id: Option<&str>, role_id: &str, query: &str) -> Option<String> {
     let expert = conn
         .query_row(
-            &format!("SELECT {COLS} FROM experts WHERE id = ?1 {REPO_FILTER}"),
+            &format!("SELECT {COLS} FROM experts WHERE {BY_ROLE}"),
             params![role_id, repo_id],
             row,
         )
@@ -108,7 +115,8 @@ pub(crate) fn context_for(conn: &Connection, repo_id: Option<&str>, role_id: &st
     if let Some(sp) = expert.system_prompt.as_deref().filter(|s| !s.is_empty()) {
         out.push_str(&format!("# Expert: {}\n{}\n", expert.name, sp));
     }
-    let mem = knowledge::retrieve(conn, &memory_key(role_id), query, 6).unwrap_or_default();
+    // Memory is keyed by the stable surrogate id, not the role name.
+    let mem = knowledge::retrieve(conn, &memory_key(&expert.id), query, 6).unwrap_or_default();
     if let Some(block) = knowledge::format_for_prompt(&mem) {
         out.push_str("\n");
         out.push_str(&block);
@@ -138,10 +146,26 @@ pub fn save_expert(state: tauri::State<'_, Db>, expert: Expert) -> Result<Expert
         return Err("Expert name is required".into());
     }
     let conn = state.0.lock().map_err(|e| e.to_string())?;
-    let id = if expert.id.trim().is_empty() {
-        Uuid::new_v4().to_string()
+    // The role a recipe references. Fall back to the legacy `id`-as-role-name.
+    let role_id = if expert.role_id.trim().is_empty() {
+        expert.id.trim().to_string()
     } else {
-        expert.id.clone()
+        expert.role_id.trim().to_string()
+    };
+    if role_id.is_empty() {
+        return Err("A role id is required (the id a recipe role references).".into());
+    }
+    // Resolve the surrogate id: an explicit existing one, else an expert already
+    // under this (repo, role), else a fresh uuid.
+    let id = if !expert.id.trim().is_empty() {
+        expert.id.trim().to_string()
+    } else {
+        conn.query_row(
+            "SELECT id FROM experts WHERE role_id = ?1 AND repo_id IS ?2",
+            params![role_id, expert.repo_id],
+            |r| r.get::<_, String>(0),
+        )
+        .unwrap_or_else(|_| Uuid::new_v4().to_string())
     };
     let created_at = if expert.created_at.is_empty() {
         Utc::now().to_rfc3339()
@@ -153,15 +177,16 @@ pub fn save_expert(state: tauri::State<'_, Db>, expert: Expert) -> Result<Expert
         .as_ref()
         .and_then(|m| serde_json::to_string(m).ok());
     conn.execute(
-        "INSERT INTO experts (id, name, domain, system_prompt, model, permission_mode, mcp_json, repo_id, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+        "INSERT INTO experts (id, role_id, name, domain, system_prompt, model, permission_mode, mcp_json, repo_id, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
          ON CONFLICT(id) DO UPDATE SET
-            name = excluded.name, domain = excluded.domain,
+            role_id = excluded.role_id, name = excluded.name, domain = excluded.domain,
             system_prompt = excluded.system_prompt, model = excluded.model,
             permission_mode = excluded.permission_mode, mcp_json = excluded.mcp_json,
             repo_id = excluded.repo_id",
         params![
             id,
+            role_id,
             expert.name,
             expert.domain,
             expert.system_prompt,
@@ -172,12 +197,14 @@ pub fn save_expert(state: tauri::State<'_, Db>, expert: Expert) -> Result<Expert
             created_at
         ],
     )
-    .map_err(|e| e.to_string())?;
-    Ok(Expert {
-        id,
-        created_at,
-        ..expert
-    })
+    .map_err(|e| {
+        if e.to_string().contains("UNIQUE") {
+            format!("A '{role_id}' expert already exists in this repo.")
+        } else {
+            e.to_string()
+        }
+    })?;
+    Ok(Expert { id, role_id, created_at, ..expert })
 }
 
 #[tauri::command]
@@ -204,8 +231,8 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         run_migrations(&conn).unwrap();
         conn.execute(
-            "INSERT INTO experts (id, name, system_prompt, permission_mode, created_at)
-             VALUES ('liquibase', 'Liquibase', 'You manage DB migrations.', 'acceptEdits', '')",
+            "INSERT INTO experts (id, role_id, name, system_prompt, permission_mode, created_at)
+             VALUES ('liquibase', 'liquibase', 'Liquibase', 'You manage DB migrations.', 'acceptEdits', '')",
             [],
         )
         .unwrap();
