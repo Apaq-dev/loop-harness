@@ -175,6 +175,24 @@ function Grid({ onOpen }: { onOpen: (m: Mode) => void }) {
   const [query, setQuery] = useState("");
   const [renameId, setRenameId] = useState<string | null>(null);
   const [renameVal, setRenameVal] = useState("");
+  const [recipes, setRecipes] = useState<PipelineSummary[]>([]);
+  const [demoBusy, setDemoBusy] = useState(false);
+  const [demoErr, setDemoErr] = useState<string | null>(null);
+  // A recipe to showcase from the empty state — prefer one named "demo".
+  const demo = recipes.find((r) => /demo/i.test(r.name)) ?? recipes[0];
+
+  async function runDemo() {
+    if (!demo || demoBusy) return;
+    setDemoBusy(true);
+    setDemoErr(null);
+    try {
+      const sid = await api.runPipeline(demo.id);
+      onOpen({ kind: "pipeline", id: sid });
+    } catch (e) {
+      setDemoErr(String(e));
+      setDemoBusy(false);
+    }
+  }
 
   function toggleDense() {
     setDense((d) => {
@@ -189,6 +207,7 @@ function Grid({ onOpen }: { onOpen: (m: Mode) => void }) {
 
   useEffect(() => {
     refresh();
+    api.listPipelines().then(setRecipes).catch(() => {});
     // Refresh on status changes + a slow poll. NOT on every run:step — that
     // fired a full list reload per step during live runs (perf).
     const subs = [
@@ -388,7 +407,29 @@ function Grid({ onOpen }: { onOpen: (m: Mode) => void }) {
       <div className={wrap}>
         {rest.map(render)}
         {list.length === 0 && (
-          <div className="placeholder">No sessions yet — hit <strong>＋ New session</strong> to start one.</div>
+          <div className="getstarted">
+            <h2 style={{ margin: "0 0 6px" }}>Run your first loop</h2>
+            <p className="muted" style={{ margin: "0 0 14px", maxWidth: 520 }}>
+              A loop drives an AI agent through a recipe — plan, implement, test — retrying against
+              your gates and pausing at checkpoints so you can steer.
+            </p>
+            <div className="row" style={{ gap: 10 }}>
+              <button className="qs-start newbtn" onClick={() => onOpen({ kind: "new" })}>
+                <Icon name="plus" size={15} /> New session
+              </button>
+              {demo && (
+                <button className="btn" onClick={runDemo} disabled={demoBusy}>
+                  {demoBusy ? "Starting…" : `▶ Try the demo · ${demo.name}`}
+                </button>
+              )}
+            </div>
+            {demoErr && <p className="err" style={{ marginTop: 10 }}>{demoErr}</p>}
+            {!demo && (
+              <p className="muted" style={{ fontSize: 12, marginTop: 12 }}>
+                No recipes yet — add one under <strong>Loops</strong> to get started.
+              </p>
+            )}
+          </div>
         )}
         {list.length > 0 && shown.length === 0 && (
           <div className="placeholder">No sessions match “{query}”.</div>

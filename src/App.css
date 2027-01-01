@@ -275,6 +275,10 @@ h2 { font-size: 15px; font-weight: 600; }
 h3 { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); margin: 20px 0 10px; display: flex; align-items: center; }
 
 .placeholder { padding: 48px; color: var(--text-muted); }
+.getstarted {
+  padding: 28px; margin: 8px 2px; border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--card);
+}
 
 /* ---- Chips (status) ---- */
 .chip {
