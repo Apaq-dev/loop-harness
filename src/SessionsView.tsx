@@ -1,13 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
-import { api, type ArtifactRecord, type SessionDetail, type SessionSummary, type StatusEvent } from "./api";
+import { useEffect, useMemo, useState } from "react";
+import { api, type ArtifactRecord, type SessionDetail } from "./api";
 import { SessionGraph } from "./SessionGraph";
 import { WorktreeBar } from "./WorktreeBar";
 import { classifyLogLine, LOG_KIND_CLASS } from "./logfmt";
 import type { Step as StepT } from "./types";
-
-const FILTERS = ["all", "running", "completed", "failed", "cancelled", "interrupted"] as const;
-type Filter = (typeof FILTERS)[number];
 
 function when(ts: string | null): string {
   return ts ? new Date(ts).toLocaleString() : "—";
@@ -20,109 +16,6 @@ function duration(start: string, end: string | null): string {
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
-export function SessionsView() {
-  const [list, setList] = useState<SessionSummary[]>([]);
-  const [filter, setFilter] = useState<Filter>("all");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [detail, setDetail] = useState<SessionDetail | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const selectedRef = useRef<string | null>(null);
-  selectedRef.current = selectedId;
-
-  async function refresh() {
-    try {
-      setList(await api.listSessions());
-    } catch (e) {
-      setError(String(e));
-    }
-  }
-
-  async function openSession(id: string) {
-    setSelectedId(id);
-    try {
-      setDetail(await api.getSession(id));
-      setError(null);
-    } catch (e) {
-      setError(String(e));
-    }
-  }
-
-  useEffect(() => {
-    refresh();
-    // Live-refresh as runs progress/finish.
-    const un = listen<StatusEvent>("run:status", async (e) => {
-      await refresh();
-      if (selectedRef.current === e.payload.session_id) {
-        api.getSession(e.payload.session_id).then(setDetail).catch(() => {});
-      }
-    });
-    // Coalesce the per-step refetch: steps can stream fast, and a full
-    // getSession per event made an open live session janky (perf).
-    let stepTimer: ReturnType<typeof setTimeout> | null = null;
-    const stepUn = listen("run:step", () => {
-      if (!selectedRef.current || stepTimer) return;
-      stepTimer = setTimeout(() => {
-        stepTimer = null;
-        if (selectedRef.current) api.getSession(selectedRef.current).then(setDetail).catch(() => {});
-      }, 800);
-    });
-    return () => {
-      if (stepTimer) clearTimeout(stepTimer);
-      un.then((f) => f());
-      stepUn.then((f) => f());
-    };
-  }, []);
-
-  const shown = list.filter((s) => filter === "all" || s.status === filter);
-
-  return (
-    <div className="view">
-      <aside className="sidebar">
-        <div className="toolbar">
-          <strong>Sessions</strong>
-          <span className="spacer" />
-          <button onClick={refresh}>↻</button>
-        </div>
-        <div className="filters">
-          {FILTERS.map((f) => (
-            <button
-              key={f}
-              className={`fbtn ${filter === f ? "on" : ""}`}
-              onClick={() => setFilter(f)}
-            >
-              {f}
-            </button>
-          ))}
-        </div>
-        <ul className="plist">
-          {shown.map((s) => (
-            <li
-              key={s.id}
-              className={s.id === selectedId ? "sel" : ""}
-              onClick={() => openSession(s.id)}
-            >
-              <span className="pname">{s.name}</span>
-              <span className={`chip chip-${s.status}`}>{s.status}</span>
-              <span className="muted">{when(s.started_at)}</span>
-            </li>
-          ))}
-          {shown.length === 0 && <li className="muted">No sessions.</li>}
-        </ul>
-      </aside>
-
-      <main className="main">
-        {error && <p className="err">{error}</p>}
-        {detail ? (
-          <SessionDetailView detail={detail} onChanged={() => openSession(detail.id)} />
-        ) : (
-          <div className="placeholder">
-            <p>Select a session to inspect its steps and logs.</p>
-          </div>
-        )}
-      </main>
-    </div>
-  );
-}
 
 function findStep(steps: StepT[], id: string): StepT | null {
   for (const s of steps) {
@@ -333,7 +226,7 @@ function ArtifactRow({ id, kind, path, meta, workingDir }: { id: string; kind: s
  *  spend, and tokens per step — plus which gates failed how often. */
 function SessionMetrics({ detail }: { detail: SessionDetail }) {
   const runs = detail.step_runs;
-  if (runs.length === 0) return null;
+  if (runs.length === 0) return <p className="muted">No metrics yet — they appear once steps have run.</p>;
   // Group by step_index (a loop re-runs the same step across iterations).
   const byStep = new Map<number, { name: string; kind: string; iters: number; cost: number; tokens: number; fails: number }>();
   for (const r of runs) {
@@ -658,8 +551,8 @@ function DiffView({ text, workingDir, base }: { text: string; workingDir?: strin
       <div className="row" style={{ alignItems: "baseline", gap: 10, padding: "4px 2px" }}>
         <span className="muted">{files.length} file{files.length !== 1 ? "s" : ""} changed</span>
         {base && <span className="muted mono" style={{ fontSize: 11 }}>from {base.slice(0, 8)}</span>}
-        <span style={{ color: "#3fb950" }}>+{adds}</span>
-        <span style={{ color: "#f85149" }}>−{dels}</span>
+        <span style={{ color: "var(--diff-add)" }}>+{adds}</span>
+        <span style={{ color: "var(--diff-del)" }}>−{dels}</span>
         <span className="spacer" />
         {workingDir && (
           <button onClick={() => api.openInEditor(workingDir).catch(() => {})}>Open worktree in editor</button>
@@ -682,8 +575,8 @@ function DiffFileRow({ file, workingDir }: { file: DiffFile; workingDir?: string
       <div className="row" style={{ cursor: "pointer", gap: 8, alignItems: "center" }} onClick={() => setOpen(!open)}>
         <span>{open ? "▾" : "▸"}</span>
         <span className="grow mono" style={{ fontSize: 11 }}>{file.path}</span>
-        <span style={{ color: "#3fb950" }}>+{file.adds}</span>
-        <span style={{ color: "#f85149" }}>−{file.dels}</span>
+        <span style={{ color: "var(--diff-add)" }}>+{file.adds}</span>
+        <span style={{ color: "var(--diff-del)" }}>−{file.dels}</span>
         {workingDir && (
           <button
             className="iconbtn"

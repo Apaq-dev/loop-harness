@@ -71,6 +71,19 @@ pub fn continue_session(
     guidance: Option<String>,
     approved: Option<bool>,
 ) -> Result<(), String> {
+    // (H1) A checkpoint chat turn resumes the same claude session the loop will
+    // `--resume` next. If one is still streaming, resuming the loop now would run
+    // two writers against that session → transcript corruption. Refuse until the
+    // in-flight turn finishes (its ChatCancels entry is cleared on completion).
+    let turn_in_flight = app
+        .state::<crate::chat::ChatCancels>()
+        .0
+        .lock()
+        .map(|m| m.contains_key(&session_id))
+        .unwrap_or(false);
+    if turn_in_flight {
+        return Err("The agent is still replying — wait for it to finish, then continue.".into());
+    }
     let reg = app.state::<Waits>();
     let map = reg.0.lock().map_err(|e| e.to_string())?;
     if let Some(sig) = map.get(&session_id) {

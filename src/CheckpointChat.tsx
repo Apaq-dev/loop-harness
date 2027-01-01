@@ -29,6 +29,7 @@ export function CheckpointChat({
   const [streamThink, setStreamThink] = useState("");
   const [confirmStop, setConfirmStop] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
   const { ref: logRef, atBottom, onScroll, jump } = useStickToBottom<HTMLDivElement>([messages, streamText, streamThink]);
   const sidRef = useRef(sessionId);
   sidRef.current = sessionId;
@@ -86,20 +87,25 @@ export function CheckpointChat({
       ...m,
       { id: `u-${Date.now()}`, role: "user", content: text, meta_json: null, created_at: new Date().toISOString() },
     ]);
+    setErr(null);
     try {
       await api.sendCheckpointMessage(sessionId, text);
-    } catch {
-      /* surfaced as an error event */
+    } catch (e) {
+      // If the command fails before streaming starts, no error event arrives —
+      // surface it so the message doesn't just sit there looking hung. (UX-M8)
+      setErr(String(e));
     }
   }
 
   async function approve() {
     if (status === "running" || busy) return;
     setBusy(true);
+    setErr(null);
     try {
       await api.continueSession(sessionId, undefined, true);
       onApproved();
-    } catch {
+    } catch (e) {
+      setErr(String(e));
       setBusy(false);
     }
   }
@@ -191,6 +197,7 @@ export function CheckpointChat({
             <button className="btn primary" onClick={send} disabled={!input.trim()}>Send</button>
           )}
         </div>
+        {err && <div className="err" style={{ fontSize: 12 }}>{err}</div>}
         <div className="row">
           <button
             className="btn primary"

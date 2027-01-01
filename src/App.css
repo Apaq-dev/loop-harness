@@ -34,6 +34,7 @@
 
   --ok: #117a43;        --ok-bg: #e3f5ea;
   --fail: #c23030;      --fail-bg: #fdecec;
+  --danger: var(--fail); /* destructive-action color; tracks the theme's fail */
   --warn: #8a6212;      --warn-bg: #fbf0d2;
   --neutral: #5c6272;   --neutral-bg: #edeef3;
   --info: #4a46c4;      --info-bg: #ececfb;
@@ -231,6 +232,9 @@ button {
 button:hover { border-color: var(--accent); color: var(--accent-text); background: var(--panel-hover); }
 button:active { transform: translateY(0.5px); }
 button:disabled { opacity: 0.5; cursor: not-allowed; }
+/* (UX-H4) Visible keyboard focus everywhere — buttons, inputs, and the
+   clickable cards/rows/tabs. Mouse clicks don't trigger :focus-visible. */
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm); }
 .add { margin-left: 8px; font-size: 12px; padding: 3px 9px; }
 
 textarea { width: 100%; min-height: 54px; resize: vertical; line-height: 1.5; }
@@ -446,7 +450,7 @@ table.fleet tbody tr:hover { background: var(--panel-hover); }
 /* Terminal transcript lines (Claude-Code style) */
 .term-line { display: flex; gap: 8px; align-items: baseline; }
 .term-line .term-text { flex: 1 1 auto; min-width: 0; white-space: pre-wrap; word-break: break-word; }
-.term-dot { flex: 0 0 auto; color: #3fb950; }            /* assistant text */
+.term-dot { flex: 0 0 auto; color: var(--diff-add); }            /* assistant text */
 .term-tool .term-dot { color: #58a6ff; }                  /* tool call */
 .term-tool-name { color: #58a6ff; font-weight: 600; }
 .term-tool-arg { color: var(--text-muted); }
@@ -454,7 +458,7 @@ table.fleet tbody tr:hover { background: var(--panel-hover); }
 .term-user .term-text { color: var(--code-text); font-weight: 600; }
 .term-branch { flex: 0 0 auto; color: var(--text-faint); }
 .term-result .term-text { color: var(--text-muted); }
-.term-error .term-dot, .term-error .term-text { color: #f85149; }
+.term-error .term-dot, .term-error .term-text { color: var(--danger); }
 .term-think .term-text { color: #9aa3b2; font-style: italic; }
 .term-note .term-text { color: var(--text-muted); }
 .term-hash { flex: 0 0 auto; color: var(--text-faint); }
@@ -481,9 +485,9 @@ table.fleet tbody tr:hover { background: var(--panel-hover); }
   font-family: var(--mono); font-size: 12.5px; color: var(--code-text);
 }
 .ckpt-input .term-input:focus { border: none; box-shadow: none; outline: none; }
-.btn.ghost-danger { background: transparent; border-color: var(--border-strong); color: var(--danger, #f85149); }
-.btn.ghost-danger:hover { border-color: var(--danger, #f85149); background: transparent; color: var(--danger, #f85149); }
-.btn.danger { background: var(--danger, #f85149); border-color: transparent; color: #fff; font-weight: 600; }
+.btn.ghost-danger { background: transparent; border-color: var(--border-strong); color: var(--danger); }
+.btn.ghost-danger:hover { border-color: var(--danger); background: transparent; color: var(--danger); }
+.btn.danger { background: var(--danger); border-color: transparent; color: #fff; font-weight: 600; }
 .btn.danger:hover { filter: brightness(1.08); color: #fff; }
 
 /* ---- Live activity (pipeline session) ---- */
@@ -498,7 +502,7 @@ table.fleet tbody tr:hover { background: var(--panel-hover); }
   color: var(--code-text); padding: 12px; max-height: 320px; overflow: auto; white-space: pre-wrap; word-break: break-word;
 }
 .live-line { opacity: 0.85; white-space: pre-wrap; }
-.ll-err { color: var(--danger, #f85149); opacity: 1; }
+.ll-err { color: var(--danger); opacity: 1; }
 .ll-detail { color: var(--text-muted); opacity: 0.8; }
 .ll-muted { color: var(--text-faint); opacity: 0.75; }
 .live-think { color: #9aa3b2; font-style: italic; white-space: pre-wrap; margin: 4px 0; }
@@ -527,8 +531,9 @@ table.fleet tbody tr:hover { background: var(--panel-hover); }
   100% { box-shadow: 0 0 0 0 rgba(227, 179, 65, 0); }
 }
 .scard-top { display: flex; align-items: center; gap: 6px; }
-.scard-del { opacity: 0; font-size: 12px; padding: 0 5px; }
-.scard:hover .scard-del { opacity: 1; }
+/* (UX-H3) Discoverable but quiet: dim by default, full on hover or keyboard focus. */
+.scard-del { opacity: 0.45; font-size: 12px; padding: 0 5px; }
+.scard:hover .scard-del, .scard-del:focus-visible { opacity: 1; }
 .scard-title { font-weight: 600; font-size: 14px; line-height: 1.35; overflow: hidden;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .scard-meta { font-size: 12px; }

@@ -138,7 +138,7 @@ export function PipelinesView({ onChanged }: { onChanged?: () => void }) {
     <div className="view">
       <aside className="sidebar">
         <div className="toolbar">
-          <strong>Pipelines</strong>
+          <strong>Loops</strong>
           <span className="spacer" />
           <button onClick={() => setShowTemplate((s) => !s)}>✦ template</button>
           <button onClick={create}>+ new</button>
@@ -173,7 +173,7 @@ export function PipelinesView({ onChanged }: { onChanged?: () => void }) {
               <span className="muted">{p.step_count} steps</span>
             </li>
           ))}
-          {list.length === 0 && <li className="muted">No pipelines yet.</li>}
+          {list.length === 0 && <li className="muted">No loops yet.</li>}
         </ul>
       </aside>
 
@@ -203,7 +203,7 @@ export function PipelinesView({ onChanged }: { onChanged?: () => void }) {
         ) : (
           <div className="placeholder">
             <h1>Loop Harness</h1>
-            <p>Select a pipeline or create a new one.</p>
+            <p>Select a loop or create a new one.</p>
             {error && <p className="err">{error}</p>}
           </div>
         )}

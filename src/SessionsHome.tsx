@@ -280,6 +280,7 @@ function Grid({ onOpen }: { onOpen: (m: Mode) => void }) {
           <button
             className="iconbtn scard-del"
             title="rename"
+            aria-label="rename session"
             onClick={(e) => startRename(e, s)}
           >
             ✎
@@ -293,11 +294,8 @@ function Grid({ onOpen }: { onOpen: (m: Mode) => void }) {
             <button
               className="iconbtn scard-del"
               title={s.status === "running" || s.status === "waiting" ? "stop & delete" : "delete session + worktree"}
-              onClick={(e) => {
-                e.stopPropagation();
-                if (s.status === "running" || s.status === "waiting") setConfirmDel(s.id);
-                else del(e, s.id);
-              }}
+              aria-label="delete session"
+              onClick={(e) => { e.stopPropagation(); setConfirmDel(s.id); }}
             >
               ✕
             </button>
@@ -325,7 +323,7 @@ function Grid({ onOpen }: { onOpen: (m: Mode) => void }) {
           {progressText(s)}
           {" · "}
           {s.cost_usd > 0 ? `$${s.cost_usd.toFixed(3)} · ` : ""}
-          {rel(s.started_at)}
+          <span title={new Date(s.started_at).toLocaleString()}>{rel(s.started_at)}</span>
         </div>
       </div>
     );
@@ -356,9 +354,16 @@ function Grid({ onOpen }: { onOpen: (m: Mode) => void }) {
         <span className="srow-step muted">{progressText(s)}</span>
         <span className="spacer" />
         {s.cost_usd > 0 && <span className="muted srow-cost">${s.cost_usd.toFixed(3)}</span>}
-        <span className="muted srow-age">{rel(s.started_at)}</span>
-        <button className="iconbtn" title="rename" onClick={(e) => startRename(e, s)}>✎</button>
-        <button className="iconbtn" title="delete" onClick={(e) => del(e, s.id)}>✕</button>
+        <span className="muted srow-age" title={new Date(s.started_at).toLocaleString()}>{rel(s.started_at)}</span>
+        <button className="iconbtn" title="rename" aria-label="rename session" onClick={(e) => startRename(e, s)}>✎</button>
+        {confirmDel === s.id ? (
+          <>
+            <button className="iconbtn" title="confirm delete" onClick={(e) => { e.stopPropagation(); setConfirmDel(null); del(e, s.id); }}>✓</button>
+            <button className="iconbtn" title="cancel" onClick={(e) => { e.stopPropagation(); setConfirmDel(null); }}>✕</button>
+          </>
+        ) : (
+          <button className="iconbtn" title="delete session + worktree" aria-label="delete session" onClick={(e) => { e.stopPropagation(); setConfirmDel(s.id); }}>✕</button>
+        )}
       </div>
     );
   }
@@ -443,6 +448,20 @@ function PipelineDetail({ id, onClose }: { id: string; onClose: () => void }) {
   const [detail, setDetail] = useState<SessionDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [steer, setSteer] = useState("");
+  const [steerMsg, setSteerMsg] = useState<string | null>(null);
+
+  async function sendSteer() {
+    const text = steer.trim();
+    if (!text) return;
+    try {
+      await api.steerSession(id, text);
+      setSteer("");
+      setSteerMsg("Queued — applies on the next step.");
+      setTimeout(() => setSteerMsg(null), 4000);
+    } catch (e) {
+      setSteerMsg(`Couldn't steer: ${e}`);
+    }
+  }
   const idRef = useRef(id);
   idRef.current = id;
 
@@ -506,22 +525,16 @@ function PipelineDetail({ id, onClose }: { id: string; onClose: () => void }) {
         </p>
       )}
       {detail?.status === "running" && (
-        <div className="row" style={{ padding: "0 4px 8px", gap: 8 }}>
+        <div className="row" style={{ padding: "0 4px 8px", gap: 8, flexWrap: "wrap" }}>
           <input
             className="grow"
             value={steer}
             placeholder="steer the running agent — applied on the next step as {{guidance}}"
             onChange={(e) => setSteer(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter") sendSteer(); }}
           />
-          <button
-            disabled={!steer.trim()}
-            onClick={async () => {
-              await api.steerSession(id, steer);
-              setSteer("");
-            }}
-          >
-            Steer
-          </button>
+          <button disabled={!steer.trim()} onClick={sendSteer}>Steer</button>
+          {steerMsg && <span className="ok" style={{ fontSize: 12, width: "100%" }}>{steerMsg}</span>}
         </div>
       )}
       {detail?.status === "waiting" && (() => {
