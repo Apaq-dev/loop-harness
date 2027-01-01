@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, type ChatEvent, type ChatMessage, type ChatStatusEvent, type ChatStream } from "./api";
 import { useStickToBottom } from "./useStickToBottom";
@@ -66,6 +66,18 @@ export function CheckpointChat({
     return () => subs.forEach((s) => s.then((f) => f()));
   }, [sessionId]);
 
+  // (#3) Distinct files the agent edited *during this checkpoint conversation*
+  // — read off the Edit/Write tool calls in the transcript (no extra git spawn).
+  const editedFiles = useMemo(() => {
+    const files = new Set<string>();
+    for (const m of messages) {
+      if (m.role !== "tool" || !m.meta_json || !m.content) continue;
+      const tool = JSON.parse(m.meta_json).tool as string | undefined;
+      if (tool && (tool === "Edit" || tool === "Write" || tool === "NotebookEdit")) files.add(m.content);
+    }
+    return files.size;
+  }, [messages]);
+
   async function send() {
     const text = input.trim();
     if (!text || status === "running") return;
@@ -116,6 +128,14 @@ export function CheckpointChat({
         <span className={`ckpt-dot ${status === "running" ? "on" : ""}`} />
         <strong>{status === "running" ? "Agent working…" : "Paused for review"}</strong>
         <span className="muted"> — iterate with the agent, or continue the loop.</span>
+        {editedFiles > 0 && (
+          <>
+            <span className="spacer" style={{ flex: 1 }} />
+            <span className="ckpt-edited" title="files the agent edited during this checkpoint">
+              ✎ {editedFiles} file{editedFiles === 1 ? "" : "s"}
+            </span>
+          </>
+        )}
       </div>
 
       <div className="ckpt-log term" ref={logRef} onScroll={onScroll}>
