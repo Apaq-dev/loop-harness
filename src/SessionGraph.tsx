@@ -47,6 +47,19 @@ function label(step: Step, info?: { iter: number }): string {
   return `${icon}  ${step.name}${iter}`;
 }
 
+/** All step ids, depth-first through loop/parallel children — a cheap structure
+ *  signature so the graph only rebuilds when the recipe shape changes. (#8) */
+function stepIds(steps: Step[]): string[] {
+  const out: string[] = [];
+  for (const s of steps) {
+    out.push(s.id);
+    if (s.kind.type === "loop" || s.kind.type === "parallel") {
+      out.push(...stepIds((s.kind as { steps: Step[] }).steps));
+    }
+  }
+  return out;
+}
+
 /** Flatten the (possibly nested) steps into positioned nodes + arrows. */
 function build(steps: Step[], byId: StatusMap): { nodes: Node[]; edges: Edge[] } {
   const nodes: Node[] = [];
@@ -118,6 +131,14 @@ export function SessionGraph({
   runs: StepRunRecord[];
   onSelect?: (stepId: string) => void;
 }) {
+  // (#8 perf) The session detail reloads on every step/status/chat event, handing
+  // us fresh `snapshot`/`runs` object refs each time — which rebuilt the whole
+  // graph and reset every node. Key the rebuild on cheap *content* signatures so
+  // identical reloads are no-ops (and dragged positions survive).
+  const structSig = useMemo(() => stepIds(snapshot.steps).join("|"), [snapshot]);
+  const statusSig = runs
+    .map((r) => `${r.step_id ?? r.name}:${r.status}:${r.iteration}`)
+    .join("|");
   const built = useMemo(() => {
     // Key by the snapshot step id (not name, which repeats across phases). Fall
     // back to name only for pre-#34 runs with no step_id. (#34)
@@ -128,7 +149,8 @@ export function SessionGraph({
       if (!prev || r.iteration >= prev.iter) byId.set(key, { status: r.status, iter: r.iteration });
     }
     return build(snapshot.steps, byId);
-  }, [snapshot, runs]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [structSig, statusSig]);
 
   const [nodes, setNodes, onNodesChange] = useNodesState(built.nodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState(built.edges);
