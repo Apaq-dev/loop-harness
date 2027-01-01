@@ -430,8 +430,15 @@ function Grid({ onOpen }: { onOpen: (m: Mode) => void }) {
             </div>
             {demoErr && <p className="err" style={{ marginTop: 10 }}>{demoErr}</p>}
             {!demo && (
-              <p className="muted" style={{ fontSize: 12, marginTop: 12 }}>
-                No recipes yet — add one under <strong>Loops</strong> to get started.
+              <p className="muted" style={{ fontSize: 13, marginTop: 12 }}>
+                No recipes yet —{" "}
+                <button
+                  className="linklike"
+                  onClick={() => window.dispatchEvent(new CustomEvent("lh:navigate", { detail: "pipelines" }))}
+                >
+                  open Loops
+                </button>{" "}
+                to add one (use <strong>Write docs + example</strong> to scaffold starters).
               </p>
             )}
           </div>

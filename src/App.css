@@ -283,6 +283,11 @@ h3 { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacin
   padding: 28px; margin: 8px 2px; border: 1px solid var(--border); border-radius: var(--radius);
   background: var(--card);
 }
+.linklike {
+  background: none; border: none; box-shadow: none; padding: 0; color: var(--accent-text);
+  font: inherit; text-decoration: underline; cursor: pointer;
+}
+.linklike:hover { background: none; border: none; filter: brightness(1.1); }
 
 /* ---- Chips (status) ---- */
 .chip {

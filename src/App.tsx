@@ -90,6 +90,16 @@ function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  // Cross-view navigation (e.g. the empty Sessions state routing to Loops). (UX-M1)
+  useEffect(() => {
+    const h = (e: Event) => {
+      const v = (e as CustomEvent<View>).detail;
+      if (v) setView(v);
+    };
+    window.addEventListener("lh:navigate", h as EventListener);
+    return () => window.removeEventListener("lh:navigate", h as EventListener);
+  }, []);
+
   // Live waiting/active counts so the Sessions rail item flags checkpoints from
   // any view.
   const refreshCounts = useCallback(() => {

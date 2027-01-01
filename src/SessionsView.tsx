@@ -525,13 +525,15 @@ function mdToHtml(md: string): string {
   const lines = md.replace(/\r\n/g, "\n").split("\n");
   const out: string[] = [];
   let i = 0;
-  let inList = false;
+  let listTag: "ul" | "ol" | null = null;
   const closeList = () => {
-    if (inList) {
-      out.push("</ul>");
-      inList = false;
+    if (listTag) {
+      out.push(`</${listTag}>`);
+      listTag = null;
     }
   };
+  const isTableRow = (l: string) => /^\s*\|.*\|\s*$/.test(l);
+  const cells = (l: string) => l.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
   while (i < lines.length) {
     const line = lines[i];
     if (line.startsWith("```")) {
@@ -553,12 +555,44 @@ function mdToHtml(md: string): string {
       i++;
       continue;
     }
-    if (/^\s*[-*]\s+/.test(line)) {
-      if (!inList) {
-        out.push("<ul>");
-        inList = true;
+    // Pipe table: a header row followed by a |---|---| separator.
+    if (isTableRow(line) && i + 1 < lines.length && /^\s*\|[\s:|-]+\|\s*$/.test(lines[i + 1])) {
+      closeList();
+      const head = cells(line);
+      i += 2;
+      const rows: string[][] = [];
+      while (i < lines.length && isTableRow(lines[i])) {
+        rows.push(cells(lines[i]));
+        i++;
       }
-      out.push(`<li>${inline(line.replace(/^\s*[-*]\s+/, ""))}</li>`);
+      const th = head.map((c) => `<th>${inline(c)}</th>`).join("");
+      const body = rows
+        .map((r) => `<tr>${r.map((c) => `<td>${inline(c)}</td>`).join("")}</tr>`)
+        .join("");
+      out.push(`<table><thead><tr>${th}</tr></thead><tbody>${body}</tbody></table>`);
+      continue;
+    }
+    // Blockquote: collect consecutive `>` lines.
+    if (/^\s*>\s?/.test(line)) {
+      closeList();
+      const buf: string[] = [];
+      while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+        buf.push(inline(lines[i].replace(/^\s*>\s?/, "")));
+        i++;
+      }
+      out.push(`<blockquote>${buf.join("<br>")}</blockquote>`);
+      continue;
+    }
+    const ol = /^\s*\d+\.\s+/.test(line);
+    const ul = /^\s*[-*]\s+/.test(line);
+    if (ol || ul) {
+      const want = ol ? "ol" : "ul";
+      if (listTag !== want) {
+        closeList();
+        out.push(`<${want}>`);
+        listTag = want;
+      }
+      out.push(`<li>${inline(line.replace(/^\s*(?:\d+\.|[-*])\s+/, ""))}</li>`);
       i++;
       continue;
     }
