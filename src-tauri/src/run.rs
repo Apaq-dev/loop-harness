@@ -247,6 +247,10 @@ struct LoopResume {
     cost_usd: f64,
     tokens: u64,
     last_gate_output: String,
+    /// Wall-clock seconds already spent in this loop, so `time_budget` survives a
+    /// resume instead of restarting the clock. (M4)
+    #[serde(default)]
+    elapsed_secs: u64,
 }
 
 /// Which top-level step the checkpoint belongs to, plus its loop state.
@@ -656,6 +660,10 @@ async fn exec_loop(
     let term = &loop_step.termination;
     let max = term.max_iterations.unwrap_or(u32::MAX);
     let start = Instant::now();
+    // (M4) Seconds already spent before this resume; added to the live clock so
+    // a `time_budget` isn't reset by resuming.
+    let prior_elapsed = resume.as_ref().map(|r| r.elapsed_secs).unwrap_or(0);
+    let elapsed = || prior_elapsed + start.elapsed().as_secs();
 
     // Stable claude session per agent child so retries resume the same context.
     // On a resume, these are restored from the checkpoint so iteration count,
@@ -680,7 +688,7 @@ async fn exec_loop(
         // (H4) Stop BEFORE paying for another iteration if a budget already
         // tripped — the post-iteration check only catches it after spending.
         // Skip on the first iteration so a fresh loop always runs once.
-        if iteration > 1 && budget_exceeded(term, start.elapsed().as_secs(), total_cost, total_tokens) {
+        if iteration > 1 && budget_exceeded(term, elapsed(), total_cost, total_tokens) {
             return Ok(false);
         }
 
@@ -772,6 +780,7 @@ async fn exec_loop(
                 cost_usd: total_cost,
                 tokens: total_tokens,
                 last_gate_output: last_gate_output.clone(),
+                elapsed_secs: elapsed(),
             },
         };
         if let Ok(j) = serde_json::to_string(&checkpoint) {
@@ -779,7 +788,7 @@ async fn exec_loop(
         }
 
         // Budget-based termination (checked after a full iteration).
-        if budget_exceeded(term, start.elapsed().as_secs(), total_cost, total_tokens) {
+        if budget_exceeded(term, elapsed(), total_cost, total_tokens) {
             return Ok(false);
         }
     }
@@ -1303,6 +1312,7 @@ mod tests {
                 cost_usd: 0.12,
                 tokens: 3400,
                 last_gate_output: "tests failed: assertion".to_string(),
+                elapsed_secs: 42,
             },
         };
         let json = serde_json::to_string(&cp).unwrap();
