@@ -14,6 +14,8 @@ subscription/enterprise login, **not** API pricing. No API key is ever used.
 - **Platforms:** macOS + Windows (Linux buildable, untested). Dev happens on macOS; Windows
   installers are built in CI.
 
+New here? Start with the [product overview](docs/PRODUCT.md) for what it is and how it feels to use.
+
 ---
 
 ## Install (Windows)
