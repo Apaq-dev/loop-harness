@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
 import { api, type Repo } from "./api";
 import { PipelinesView } from "./PipelinesView";
 import { KnowledgeView } from "./KnowledgeView";
@@ -15,10 +16,25 @@ export function ReposView({ onChanged }: { onChanged?: () => void }) {
   const [repos, setRepos] = useState<Repo[]>([]);
   const [sel, setSel] = useState<Repo | null>(null);
   const [tab, setTab] = useState<Tab>("loops");
+  const [err, setErr] = useState<string | null>(null);
 
-  useEffect(() => {
-    api.listRepos().then(setRepos).catch(() => {});
-  }, []);
+  function load() {
+    api.listRepos().then(setRepos).catch((e) => setErr(String(e)));
+  }
+  useEffect(load, []);
+
+  async function addRepo() {
+    setErr(null);
+    const p = await open({ directory: true, multiple: false, title: "Add a local git repository" });
+    if (typeof p !== "string") return;
+    try {
+      const r = await api.addRepo(p);
+      localStorage.setItem("lh_checkout", r.path);
+      load();
+    } catch (e) {
+      setErr(String(e));
+    }
+  }
 
   if (!sel) {
     return (
@@ -26,11 +42,14 @@ export function ReposView({ onChanged }: { onChanged?: () => void }) {
         <div className="toolbar">
           <h1 style={{ margin: 0 }}>Repos</h1>
           <span className="muted">{repos.length}</span>
+          <span className="spacer" />
+          <button className="qs-start newbtn" onClick={addRepo}>+ Add repository</button>
         </div>
         <p className="muted" style={{ maxWidth: 560 }}>
           Each repo has its own loops, knowledge and experts. Runs across every repo live
-          in <strong>Sessions</strong>. Register repos in <strong>Settings</strong>.
+          in <strong>Sessions</strong>. (Rename or remove a repo in <strong>Settings</strong>.)
         </p>
+        {err && <p className="err">{err}</p>}
         <div className="sgrid">
           {repos.map((r) => (
             <div key={r.id} className="scard" onClick={() => { setSel(r); setTab("loops"); }}>
@@ -39,7 +58,7 @@ export function ReposView({ onChanged }: { onChanged?: () => void }) {
             </div>
           ))}
           {repos.length === 0 && (
-            <div className="placeholder">No repositories — add one in <strong>Settings</strong>.</div>
+            <div className="placeholder">No repositories yet — hit <strong>+ Add repository</strong> to register one.</div>
           )}
         </div>
       </div>
