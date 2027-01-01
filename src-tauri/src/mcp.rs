@@ -483,6 +483,7 @@ fn experts_save(st: &McpState, args: &Value) -> Result<String, String> {
         model: g("model"),
         permission_mode: g("permission").unwrap_or_else(|| "acceptEdits".into()),
         mcp,
+        repo_id: None, // MCP expert creation isn't repo-scoped yet (multi-repo phase)
         created_at: String::new(),
     };
     let saved = experts::save_expert(st.app.state::<Db>(), expert)?;

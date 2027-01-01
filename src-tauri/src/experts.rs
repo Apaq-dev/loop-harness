@@ -27,6 +27,11 @@ pub struct Expert {
     /// Default MCP servers a matching role inherits when it omits `mcp:`. (#28)
     #[serde(default)]
     pub mcp: Option<Vec<String>>,
+    /// The repo this expert belongs to (NULL = applies to any repo, legacy). The
+    /// role-id convention means ids must stay globally unique until a composite
+    /// (repo,role) identity lands. (multi-repo 2a)
+    #[serde(default)]
+    pub repo_id: Option<String>,
     #[serde(default)]
     pub created_at: String,
 }
@@ -45,13 +50,14 @@ pub fn memory_key(expert_id: &str) -> String {
 #[allow(clippy::type_complexity)]
 pub(crate) fn role_defaults(
     conn: &Connection,
+    repo_id: Option<&str>,
     role_id: &str,
 ) -> Option<(Option<String>, Option<crate::model::PermissionMode>, Option<Vec<String>>)> {
     use crate::model::PermissionMode;
     let expert = conn
         .query_row(
-            &format!("SELECT {COLS} FROM experts WHERE id = ?1"),
-            params![role_id],
+            &format!("SELECT {COLS} FROM experts WHERE id = ?1 {REPO_FILTER}"),
+            params![role_id, repo_id],
             row,
         )
         .ok()?;
@@ -77,19 +83,24 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Expert> {
         mcp: r
             .get::<_, Option<String>>(6)?
             .and_then(|s| serde_json::from_str(&s).ok()),
-        created_at: r.get(7)?,
+        repo_id: r.get(7)?,
+        created_at: r.get(8)?,
     })
 }
 
-const COLS: &str = "id, name, domain, system_prompt, model, permission_mode, mcp_json, created_at";
+const COLS: &str = "id, name, domain, system_prompt, model, permission_mode, mcp_json, repo_id, created_at";
+
+/// SQL fragment: this expert applies to `repo` (or is a legacy repo-less one).
+/// `?2` bound to the repo id (or NULL to match any).
+const REPO_FILTER: &str = "AND (?2 IS NULL OR repo_id = ?2 OR repo_id IS NULL)";
 
 /// Build the injectable context for an agent step whose role matches an expert:
 /// the expert's system prompt followed by its most relevant memory.
-pub(crate) fn context_for(conn: &Connection, role_id: &str, query: &str) -> Option<String> {
+pub(crate) fn context_for(conn: &Connection, repo_id: Option<&str>, role_id: &str, query: &str) -> Option<String> {
     let expert = conn
         .query_row(
-            &format!("SELECT {COLS} FROM experts WHERE id = ?1"),
-            params![role_id],
+            &format!("SELECT {COLS} FROM experts WHERE id = ?1 {REPO_FILTER}"),
+            params![role_id, repo_id],
             row,
         )
         .ok()?;
@@ -142,12 +153,13 @@ pub fn save_expert(state: tauri::State<'_, Db>, expert: Expert) -> Result<Expert
         .as_ref()
         .and_then(|m| serde_json::to_string(m).ok());
     conn.execute(
-        "INSERT INTO experts (id, name, domain, system_prompt, model, permission_mode, mcp_json, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+        "INSERT INTO experts (id, name, domain, system_prompt, model, permission_mode, mcp_json, repo_id, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
          ON CONFLICT(id) DO UPDATE SET
             name = excluded.name, domain = excluded.domain,
             system_prompt = excluded.system_prompt, model = excluded.model,
-            permission_mode = excluded.permission_mode, mcp_json = excluded.mcp_json",
+            permission_mode = excluded.permission_mode, mcp_json = excluded.mcp_json,
+            repo_id = excluded.repo_id",
         params![
             id,
             expert.name,
@@ -156,6 +168,7 @@ pub fn save_expert(state: tauri::State<'_, Db>, expert: Expert) -> Result<Expert
             expert.model,
             expert.permission_mode,
             mcp_json,
+            expert.repo_id,
             created_at
         ],
     )
@@ -204,11 +217,11 @@ mod tests {
         )
         .unwrap();
 
-        let ctx = context_for(&conn, "liquibase", "how to structure a changelog file").unwrap();
+        let ctx = context_for(&conn, None, "liquibase", "how to structure a changelog file").unwrap();
         assert!(ctx.contains("Liquibase"));
         assert!(ctx.contains("manage DB migrations"));
         assert!(ctx.contains("changeset per file"));
 
-        assert!(context_for(&conn, "nonexistent", "x").is_none());
+        assert!(context_for(&conn, None, "nonexistent", "x").is_none());
     }
 }

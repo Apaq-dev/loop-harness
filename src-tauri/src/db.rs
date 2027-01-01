@@ -197,6 +197,12 @@ const MIGRATIONS: &[&str] = &[
         added_at  TEXT NOT NULL
     );
     "#,
+    // v15: scope sessions + experts to a repo. NULL = unassigned/legacy; a
+    // startup backfill adopts them into the single seeded repo. (multi-repo 2a)
+    r#"
+    ALTER TABLE sessions ADD COLUMN repo_id TEXT;
+    ALTER TABLE experts  ADD COLUMN repo_id TEXT;
+    "#,
 ];
 
 /// Open the database, enable foreign keys, and apply any pending migrations.

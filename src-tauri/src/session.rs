@@ -17,14 +17,15 @@ pub(crate) fn create_session(
     pipeline_id: Option<&str>,
     snapshot_json: &str,
     working_dir: Option<&str>,
+    repo_id: Option<&str>,
 ) -> Result<String, String> {
     let id = Uuid::new_v4().to_string();
     let now = Utc::now().to_rfc3339();
     conn.execute(
         "INSERT INTO sessions
-            (id, pipeline_id, pipeline_snapshot_json, status, current_step, working_dir, started_at)
-         VALUES (?1, ?2, ?3, 'running', 0, ?4, ?5)",
-        params![id, pipeline_id, snapshot_json, working_dir, now],
+            (id, pipeline_id, pipeline_snapshot_json, status, current_step, working_dir, repo_id, started_at)
+         VALUES (?1, ?2, ?3, 'running', 0, ?4, ?5, ?6)",
+        params![id, pipeline_id, snapshot_json, working_dir, repo_id, now],
     )
     .map_err(|e| e.to_string())?;
     Ok(id)
@@ -902,7 +903,7 @@ mod tests {
     #[test]
     fn list_and_detail() {
         let conn = mem();
-        let sid = create_session(&conn, None, &snapshot(), Some("/tmp")).unwrap();
+        let sid = create_session(&conn, None, &snapshot(), Some("/tmp"), None).unwrap();
         let run = start_step_run(&conn, &sid, 0, 0, "build", "command", "sx").unwrap();
         finish_step_run(&conn, &run, "passed", Some(0), Some("/tmp/x.log"), 0.0, 0).unwrap();
         finish_session(&conn, &sid, "completed").unwrap();
@@ -924,7 +925,7 @@ mod tests {
     #[test]
     fn facts_expose_steps_and_checkpoints() {
         let conn = mem();
-        let sid = create_session(&conn, None, &snapshot(), Some("/tmp")).unwrap();
+        let sid = create_session(&conn, None, &snapshot(), Some("/tmp"), None).unwrap();
         let build = start_step_run(&conn, &sid, 0, 0, "build", "command", "sx").unwrap();
         finish_step_run(&conn, &build, "passed", Some(0), Some("/tmp/x.log"), 0.02, 1500).unwrap();
         // A checkpoint where the dev requested changes with feedback.
@@ -953,7 +954,7 @@ mod tests {
     #[test]
     fn interrupted_on_reboot() {
         let conn = mem();
-        let sid = create_session(&conn, None, &snapshot(), None).unwrap();
+        let sid = create_session(&conn, None, &snapshot(), None, None).unwrap();
         let run = start_step_run(&conn, &sid, 0, 0, "build", "command", "sx").unwrap();
         // Simulates a crash: session + step left "running".
         mark_interrupted(&conn).unwrap();
@@ -968,7 +969,7 @@ mod tests {
     #[test]
     fn waiting_sessions_are_interrupted_on_reboot() {
         let conn = mem();
-        let sid = create_session(&conn, None, &snapshot(), None).unwrap();
+        let sid = create_session(&conn, None, &snapshot(), None, None).unwrap();
         // Paused at a checkpoint when the app exited.
         set_status(&conn, &sid, "waiting").unwrap();
         mark_interrupted(&conn).unwrap();
@@ -978,7 +979,7 @@ mod tests {
     #[test]
     fn cost_rolls_up_and_resume_state_round_trips() {
         let conn = mem();
-        let sid = create_session(&conn, None, &snapshot(), Some("/repo")).unwrap();
+        let sid = create_session(&conn, None, &snapshot(), Some("/repo"), None).unwrap();
         set_run_vars(&conn, &sid, r#"{"task":"do X"}"#).unwrap();
         set_current_step(&conn, &sid, 1).unwrap();
 

@@ -43,8 +43,10 @@ pub fn run() {
             let conn = db::init(&data_dir)?;
             // Any run left mid-flight by a previous exit lost its driver; retire
             // it to `interrupted` and remember which ones to auto-resume.
-            // Adopt the old single `repo_path` as the first registered repo. (multi-repo)
+            // Adopt the old single `repo_path` as the first registered repo, then
+            // backfill legacy experts/knowledge into it. (multi-repo)
             let _ = repos::ensure_seeded(&conn);
+            let _ = repos::backfill(&conn);
             let interrupted = session::mark_interrupted(&conn)?;
             let auto_resume = settings::get(&conn, "auto_resume")
                 .map(|v| v != "false")

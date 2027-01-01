@@ -55,6 +55,37 @@ pub(crate) fn ensure_seeded(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// The registered repo whose path matches `path`, if any (the session's repo).
+pub(crate) fn id_for_path(conn: &Connection, path: &str) -> Option<String> {
+    conn.query_row("SELECT id FROM repos WHERE path = ?1", params![path], |r| r.get(0))
+        .ok()
+}
+
+/// The single registered repo's id, when exactly one exists.
+fn sole_repo(conn: &Connection) -> Option<String> {
+    let ids: Vec<String> = {
+        let mut stmt = conn.prepare("SELECT id, path FROM repos").ok()?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0)).ok()?;
+        rows.filter_map(Result::ok).collect()
+    };
+    (ids.len() == 1).then(|| ids[0].clone())
+}
+
+/// When exactly one repo is registered (the just-migrated single-repo case),
+/// adopt legacy rows into it: experts with no repo, and knowledge stored under
+/// the old "default" project key → the repo's path. Idempotent. (multi-repo 2a)
+pub(crate) fn backfill(conn: &Connection) -> rusqlite::Result<()> {
+    let Some(id) = sole_repo(conn) else { return Ok(()) };
+    conn.execute("UPDATE experts SET repo_id = ?1 WHERE repo_id IS NULL", params![id])?;
+    if let Ok(path) = conn.query_row("SELECT path FROM repos WHERE id = ?1", params![id], |r| r.get::<_, String>(0)) {
+        conn.execute(
+            "UPDATE knowledge SET project_id = ?1 WHERE project_id = 'default'",
+            params![path],
+        )?;
+    }
+    Ok(())
+}
+
 fn list(conn: &Connection) -> Result<Vec<Repo>, String> {
     let mut stmt = conn
         .prepare("SELECT id, path, label FROM repos ORDER BY added_at ASC")

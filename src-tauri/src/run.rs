@@ -220,8 +220,10 @@ struct Ctx<'a> {
     def: &'a PipelineDefinition,
     cancel: &'a AtomicBool,
     vars: &'a BTreeMap<String, String>,
-    /// Knowledge-base key for this run (the pipeline's working dir or "default").
+    /// Knowledge-base key for this run (the session's repo, else working dir).
     project: &'a str,
+    /// The registered repo this session runs against, so experts resolve per repo.
+    repo_id: Option<&'a str>,
     /// Latest steering text from a `wait` checkpoint; substituted as `{{guidance}}`.
     guidance: &'a Mutex<String>,
 }
@@ -507,7 +509,7 @@ async fn exec_step(
                 let kn_text = with_conn(ctx.app, |c| {
                     let proj = knowledge::retrieve(c, ctx.project, &query, 5)?;
                     let mut text = knowledge::format_for_prompt(&proj).unwrap_or_default();
-                    if let Some(expert) = crate::experts::context_for(c, &role_id, &query) {
+                    if let Some(expert) = crate::experts::context_for(c, ctx.repo_id, &role_id, &query) {
                         if !text.is_empty() {
                             text.push_str("\n\n");
                         }
@@ -993,12 +995,17 @@ pub(crate) async fn run_session(
         }
     }
 
+    // The registered repo this session runs against (by its base path). (multi-repo 2a)
+    let repo_id = with_conn(&app, |c| {
+        Ok(crate::repos::id_for_path(c, &base_cwd.to_string_lossy()))
+    })?;
     let session_id = with_conn(&app, |c| {
         session::create_session(
             c,
             Some(&pipeline_id),
             &snapshot,
             default_cwd.to_str(),
+            repo_id.as_deref(),
         )
     })?;
     // (#27) Leave a visible sign when the run picked up edits that hadn't been
@@ -1020,11 +1027,12 @@ pub(crate) async fn run_session(
     if let Some(tx) = id_tx {
         let _ = tx.send(session_id.clone());
     }
-    drive(app, session_id, def, default_cwd, opts.vars, 0, None).await
+    drive(app, session_id, def, default_cwd, opts.vars, 0, None, repo_id).await
 }
 
 /// The core execution loop, shared by fresh runs and resumes: run `def.steps`
 /// from `start_index`, capture the session diff, and finalize the session.
+#[allow(clippy::too_many_arguments)]
 async fn drive(
     app: AppHandle,
     session_id: String,
@@ -1033,6 +1041,7 @@ async fn drive(
     vars: BTreeMap<String, String>,
     start_index: usize,
     resume: Option<RunResume>,
+    repo_id: Option<String>,
 ) -> Result<String, String> {
     let app_data = app.path().app_data_dir().map_err(|e| e.to_string())?;
     emit_status(&app, &session_id, "running");
@@ -1041,7 +1050,7 @@ async fn drive(
     // left them unset (so expert model/permission are actually applied).
     with_conn(&app, |c| {
         for role in &mut def.roles {
-            if let Some((model, perm, mcp)) = crate::experts::role_defaults(c, &role.id) {
+            if let Some((model, perm, mcp)) = crate::experts::role_defaults(c, repo_id.as_deref(), &role.id) {
                 if role.model.is_none() {
                     role.model = model;
                 }
@@ -1087,8 +1096,16 @@ async fn drive(
     }
 
     let sessions_dir = app_data.join("sessions").join(&session_id);
-    // Knowledge is keyed by the pipeline's working dir (base, not the worktree).
-    let project = knowledge::project_key(def.working_dir.as_deref());
+    // Knowledge is keyed by the session's repo (so it's scoped per repo): the
+    // registered repo's path when known, else the recipe's working_dir. (2a)
+    let repo_path = repo_id.as_deref().and_then(|rid| {
+        with_conn(&app, |c| {
+            Ok(c.query_row("SELECT path FROM repos WHERE id = ?1", [rid], |r| r.get::<_, String>(0)).ok())
+        })
+        .ok()
+        .flatten()
+    });
+    let project = knowledge::project_key(repo_path.as_deref().or(def.working_dir.as_deref()));
     // Shared steering cell, registered so `steer_session` can nudge a live run. (#3)
     let guidance = Arc::new(Mutex::new(String::new()));
     app.state::<Steers>()
@@ -1106,6 +1123,7 @@ async fn drive(
         cancel: &cancel,
         vars: &vars,
         project: &project,
+        repo_id: repo_id.as_deref(),
         guidance: guidance.as_ref(),
     };
 
@@ -1222,12 +1240,24 @@ pub fn resume_session(app: AppHandle, session_id: String) -> Result<(), String> 
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
     let start = current_step.max(0) as usize;
+    let repo_id = session_repo_id(&app, &session_id)?;
     with_conn(&app, |c| session::set_status(c, &session_id, "running"))?;
     emit_status(&app, &session_id, "running");
     tauri::async_runtime::spawn(async move {
-        let _ = drive(app, session_id, def, cwd, vars, start, resume).await;
+        let _ = drive(app, session_id, def, cwd, vars, start, resume, repo_id).await;
     });
     Ok(())
+}
+
+/// The registered repo id a session was launched against (from its row).
+fn session_repo_id(app: &AppHandle, session_id: &str) -> Result<Option<String>, String> {
+    with_conn(app, |c| {
+        Ok(c.query_row("SELECT repo_id FROM sessions WHERE id = ?1", [session_id], |r| {
+            r.get::<_, Option<String>>(0)
+        })
+        .ok()
+        .flatten())
+    })
 }
 
 /// Re-run a finished session from a given top-level phase onward: re-drive its
@@ -1255,10 +1285,11 @@ pub fn rerun_from(app: AppHandle, session_id: String, step_index: usize) -> Resu
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
     // Clear any stale loop checkpoint so the re-run starts the phase clean.
     with_conn(&app, |c| session::set_resume_state(c, &session_id, None))?;
+    let repo_id = session_repo_id(&app, &session_id)?;
     with_conn(&app, |c| session::set_status(c, &session_id, "running"))?;
     emit_status(&app, &session_id, "running");
     tauri::async_runtime::spawn(async move {
-        let _ = drive(app, session_id, def, cwd, vars, step_index, None).await;
+        let _ = drive(app, session_id, def, cwd, vars, step_index, None, repo_id).await;
     });
     Ok(())
 }
