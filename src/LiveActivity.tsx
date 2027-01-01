@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import type { LogEvent, RunStream, StepEvent } from "./api";
 import { classifyLogLine, LOG_KIND_CLASS } from "./logfmt";
+import { useStickToBottom } from "./useStickToBottom";
 
 const MAX_LINES = 400;
 
@@ -16,7 +17,6 @@ export function LiveActivity({ sessionId }: { sessionId: string }) {
   const [text, setText] = useState(""); // streaming assistant text
   const [thinking, setThinking] = useState(""); // streaming reasoning
   const [detailed, setDetailed] = useState(() => localStorage.getItem("lh_log_detail") !== "0");
-  const endRef = useRef<HTMLDivElement>(null);
   const sidRef = useRef(sessionId);
   sidRef.current = sessionId;
 
@@ -78,9 +78,7 @@ export function LiveActivity({ sessionId }: { sessionId: string }) {
     return out;
   }, [lines, detailed]);
 
-  useEffect(() => {
-    endRef.current?.scrollIntoView({ block: "end" });
-  }, [rendered, text, thinking]);
+  const { ref: bodyRef, atBottom, onScroll, jump } = useStickToBottom<HTMLDivElement>([rendered, text, thinking]);
 
   return (
     <div className="live">
@@ -93,13 +91,15 @@ export function LiveActivity({ sessionId }: { sessionId: string }) {
           {detailed ? "Compact" : "Detailed"}
         </button>
       </div>
-      <div className="live-body">
+      <div className="live-body" ref={bodyRef} onScroll={onScroll}>
         {rendered.map((l, i) => (
           <div key={i} className={`live-line ${l.cls}`}>{l.text}</div>
         ))}
         {thinking && <div className="live-think">{thinking}</div>}
         {text && <div className="live-stream">{text}▌</div>}
-        <div ref={endRef} />
+        {!atBottom && (
+          <button className="jump-latest" onClick={jump} title="scroll to newest">⌄ jump to latest</button>
+        )}
       </div>
     </div>
   );

@@ -500,9 +500,9 @@ function PipelineDetail({ id, onClose }: { id: string; onClose: () => void }) {
           />
         );
       })()}
-      {detail && (detail.status === "running" || detail.status === "waiting") && (
-        <LiveActivity sessionId={id} />
-      )}
+      {/* During a checkpoint the embedded chat carries the conversation, so the
+          redundant live feed is hidden; it shows only while actively running. */}
+      {detail && detail.status === "running" && <LiveActivity sessionId={id} />}
       {detail && <SessionDetailView detail={detail} />}
     </div>
   );

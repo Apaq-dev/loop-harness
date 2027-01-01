@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, type ChatEvent, type ChatMessage, type ChatStatusEvent, type ChatStream } from "./api";
+import { useStickToBottom } from "./useStickToBottom";
 
 /** One transcript line, Claude-Code terminal style: colored ⏺ bullets for the
  *  agent's text/tool calls, ⎿ for results, a › prompt for what you typed. */
@@ -74,7 +75,7 @@ export function CheckpointChat({
   const [streamThink, setStreamThink] = useState("");
   const [confirmStop, setConfirmStop] = useState(false);
   const [busy, setBusy] = useState(false);
-  const endRef = useRef<HTMLDivElement>(null);
+  const { ref: logRef, atBottom, onScroll, jump } = useStickToBottom<HTMLDivElement>([messages, streamText, streamThink]);
   const sidRef = useRef(sessionId);
   sidRef.current = sessionId;
 
@@ -110,10 +111,6 @@ export function CheckpointChat({
     ];
     return () => subs.forEach((s) => s.then((f) => f()));
   }, [sessionId]);
-
-  useEffect(() => {
-    endRef.current?.scrollIntoView({ block: "end" });
-  }, [messages, streamText, streamThink]);
 
   async function send() {
     const text = input.trim();
@@ -167,7 +164,7 @@ export function CheckpointChat({
         <span className="muted"> — iterate with the agent, or continue the loop.</span>
       </div>
 
-      <div className="ckpt-log term">
+      <div className="ckpt-log term" ref={logRef} onScroll={onScroll}>
         {waitMessage && (
           <div className="term-line term-note">
             <span className="term-hash">#</span>
@@ -199,7 +196,9 @@ export function CheckpointChat({
             <span className="term-text">working<span className="term-cursor">▌</span></span>
           </div>
         )}
-        <div ref={endRef} />
+        {!atBottom && (
+          <button className="jump-latest" onClick={jump} title="scroll to newest">⌄ jump to latest</button>
+        )}
       </div>
 
       <div className="ckpt-actions">

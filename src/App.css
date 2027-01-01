@@ -449,6 +449,14 @@ table.fleet tbody tr:hover { background: var(--panel-hover); }
 .term-hash { flex: 0 0 auto; color: var(--text-faint); }
 .term-cursor { animation: blink 1.1s infinite; }
 
+/* "jump to latest" pill, sticky at the bottom of a scrolled log */
+.jump-latest {
+  position: sticky; bottom: 4px; align-self: center; margin-top: 6px;
+  font-size: 11px; font-weight: 600; padding: 3px 12px; border-radius: var(--pill);
+  background: var(--accent); color: #fff; border-color: transparent; box-shadow: var(--shadow-sm);
+}
+.jump-latest:hover { filter: brightness(1.08); color: #fff; border-color: transparent; }
+
 /* Terminal-style input line */
 .ckpt-input {
   display: flex; gap: 8px; align-items: flex-end;
