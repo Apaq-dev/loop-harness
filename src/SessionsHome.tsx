@@ -459,6 +459,9 @@ function PipelineDetail({ id, onClose }: { id: string; onClose: () => void }) {
     const subs = [
       listen("run:step", () => load()),
       listen("run:status", () => load()),
+      // A checkpoint chat turn just finished → the diff was recaptured; reload
+      // so the Changes tab reflects the agent's live edits. (#1)
+      listen("chat:status", () => load()),
     ];
     return () => subs.forEach((s) => s.then((f) => f()));
     // eslint-disable-next-line react-hooks/exhaustive-deps

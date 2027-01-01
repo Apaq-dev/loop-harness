@@ -308,6 +308,26 @@ fn capture_session_diff(app: &AppHandle, session_id: &str, cwd: &Path, sessions_
     }
 }
 
+/// Recompute the session's diff artifact on demand, for changes made outside the
+/// normal step flow — e.g. the checkpoint chat, where the agent edits files in
+/// place while the run is paused. Best-effort. (#1 polish)
+pub(crate) fn recapture_diff(app: &AppHandle, session_id: &str) {
+    let working_dir: Option<String> = with_conn(app, |c| {
+        c.query_row(
+            "SELECT working_dir FROM sessions WHERE id = ?1",
+            [session_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())
+    })
+    .ok()
+    .flatten();
+    let Some(dir) = working_dir else { return };
+    let Ok(app_data) = app.path().app_data_dir() else { return };
+    let sessions_dir = app_data.join("sessions").join(session_id);
+    capture_session_diff(app, session_id, Path::new(&dir), &sessions_dir);
+}
+
 /// Whether any budget-based termination condition has tripped.
 fn budget_exceeded(term: &Termination, elapsed_secs: u64, cost: f64, tokens: u64) -> bool {
     term.time_budget_secs.is_some_and(|s| elapsed_secs >= s)

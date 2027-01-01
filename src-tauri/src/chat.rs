@@ -347,6 +347,9 @@ pub fn send_checkpoint_message(app: AppHandle, session_id: String, message: Stri
         if let Ok(mut m) = app.state::<ChatCancels>().0.lock() {
             m.remove(&session_id);
         }
+        // (#1) The agent may have edited files in the worktree this turn — refresh
+        // the session diff so the detail's Changes tab reflects it.
+        crate::run::recapture_diff(&app, &session_id);
         // Status intentionally left as `waiting` — see the doc comment above.
         let _ = app.emit(
             "chat:status",
