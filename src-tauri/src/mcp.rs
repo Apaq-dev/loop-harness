@@ -238,33 +238,52 @@ fn slug(name: &str) -> String {
     if s.is_empty() { "recipe".into() } else { s }
 }
 
+/// All recipe files under the recipes root: the root itself plus each per-repo
+/// subfolder (`recipes/<repo>/`). (multi-repo 2b)
+fn recipe_files(root: &std::path::Path) -> Vec<PathBuf> {
+    let mut dirs = vec![root.to_path_buf()];
+    if let Ok(entries) = std::fs::read_dir(root) {
+        for e in entries.flatten() {
+            if e.path().is_dir() {
+                dirs.push(e.path());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for d in dirs {
+        if let Ok(entries) = std::fs::read_dir(&d) {
+            for e in entries.flatten() {
+                let p = e.path();
+                let ext = p.extension().and_then(|x| x.to_str()).unwrap_or("");
+                if matches!(ext, "yaml" | "yml" | "json") {
+                    out.push(p);
+                }
+            }
+        }
+    }
+    out
+}
+
 fn find_recipe_file(dir: &PathBuf, name: &str) -> Option<PathBuf> {
     let target = slug(name);
-    std::fs::read_dir(dir).ok()?.flatten().find_map(|e| {
-        let p = e.path();
-        let stem = p.file_stem()?.to_string_lossy().to_string();
-        let ext = p.extension().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
-        if matches!(ext.as_str(), "yaml" | "yml" | "json") && (stem == name || slug(&stem) == target) {
-            Some(p)
-        } else {
-            None
-        }
+    recipe_files(dir).into_iter().find(|p| {
+        let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        stem == name || slug(&stem) == target
     })
 }
 
 fn loops_list(st: &McpState) -> Result<String, String> {
     let dir = recipes_dir(&st.app);
-    let mut names: Vec<String> = std::fs::read_dir(&dir)
-        .map_err(|e| format!("Can't read recipes dir {}: {e}", dir.display()))?
-        .flatten()
-        .filter_map(|e| {
-            let p = e.path();
-            let ext = p.extension().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
-            if matches!(ext.as_str(), "yaml" | "yml" | "json") {
-                p.file_stem().map(|s| s.to_string_lossy().to_string())
-            } else {
-                None
-            }
+    // Show `<repo>/<loop>` for loops in a repo subfolder, else the bare name.
+    let mut names: Vec<String> = recipe_files(&dir)
+        .into_iter()
+        .filter_map(|p| {
+            let stem = p.file_stem()?.to_string_lossy().to_string();
+            let sub = p.parent().filter(|d| *d != dir).and_then(|d| d.file_name()).map(|s| s.to_string_lossy().to_string());
+            Some(match sub {
+                Some(repo) => format!("{repo}/{stem}"),
+                None => stem,
+            })
         })
         .collect();
     names.sort();
