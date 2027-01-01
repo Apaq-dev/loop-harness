@@ -21,7 +21,7 @@ function blankExpert(): Expert {
  * Manage experts: named roles with a persona + persistent memory. Reference an
  * expert from a recipe by using its id as a step's `role`.
  */
-export function ExpertsView() {
+export function ExpertsView({ repoId }: { repoId?: string } = {}) {
   const [list, setList] = useState<Expert[]>([]);
   const [draft, setDraft] = useState<Expert | null>(null);
   const [memory, setMemory] = useState<KnowledgeEntry[]>([]);
@@ -33,7 +33,7 @@ export function ExpertsView() {
   const [mBody, setMBody] = useState("");
 
   async function refresh() {
-    setList(await api.listExperts());
+    setList(await api.listExperts(repoId ?? null));
   }
   useEffect(() => {
     refresh().catch((e) => setError(String(e)));
@@ -56,7 +56,8 @@ export function ExpertsView() {
   async function save() {
     if (!draft) return;
     try {
-      const saved = await api.saveExpert(draft);
+      // In a repo workspace, the expert belongs to that repo.
+      const saved = await api.saveExpert(repoId ? { ...draft, repo_id: repoId } : draft);
       setDraft(saved);
       await refresh();
       await loadMemory(saved.id);

@@ -3,11 +3,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { api, type ClaudeStatus } from "./api";
 import { Icon, type IconName } from "./icons";
-import { PipelinesView } from "./PipelinesView";
 import { SessionsHome } from "./SessionsHome";
 import { KpisView } from "./KpisView";
-import { KnowledgeView } from "./KnowledgeView";
-import { ExpertsView } from "./ExpertsView";
+import { ReposView } from "./ReposView";
 import { CompanionView } from "./CompanionView";
 import { SettingsView } from "./SettingsView";
 import "./App.css";
@@ -18,18 +16,16 @@ interface DbHealth {
   sessions: number;
 }
 
-type View = "sessions" | "pipelines" | "insights" | "experts" | "knowledge" | "companion" | "settings";
+type View = "sessions" | "repos" | "insights" | "companion" | "settings";
 
-// Primary (the core loop of work) and secondary (supporting tools) are grouped
-// in the rail so the essentials don't compete with the extras.
+// Sessions is the global monitor across every repo; Repos is the per-repo
+// workspace (its loops / knowledge / experts). Insights is global.
 const PRIMARY: { key: View; label: string; icon: IconName; hint: string }[] = [
-  { key: "sessions", label: "Sessions", icon: "activity", hint: "Your runs & chats" },
-  { key: "pipelines", label: "Loops", icon: "loop", hint: "Recipes you can run" },
+  { key: "sessions", label: "Sessions", icon: "activity", hint: "Runs & chats, across all repos" },
+  { key: "repos", label: "Repos", icon: "loop", hint: "Per-repo loops, knowledge & experts" },
 ];
 const SECONDARY: { key: View; label: string; icon: IconName; hint: string }[] = [
   { key: "insights", label: "Insights", icon: "grid", hint: "Spend & throughput KPIs" },
-  { key: "experts", label: "Experts", icon: "user", hint: "Reusable agent personas" },
-  { key: "knowledge", label: "Knowledge", icon: "book", hint: "Project memory" },
   // "companion" is intentionally not listed — it's an easter egg (Konami code).
 ];
 
@@ -239,18 +235,14 @@ function App() {
         <div className="bodyview">
           {view === "sessions" ? (
             <SessionsHome />
-          ) : view === "pipelines" ? (
-            <PipelinesView onChanged={loadHealth} />
+          ) : view === "repos" ? (
+            <ReposView onChanged={loadHealth} />
           ) : view === "insights" ? (
             <KpisView />
-          ) : view === "experts" ? (
-            <ExpertsView />
           ) : view === "companion" ? (
             <CompanionView />
-          ) : view === "settings" ? (
-            <SettingsView theme={theme} setTheme={setTheme} />
           ) : (
-            <KnowledgeView />
+            <SettingsView theme={theme} setTheme={setTheme} />
           )}
         </div>
       </div>

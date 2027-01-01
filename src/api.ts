@@ -87,7 +87,8 @@ export const api = {
   sendChatMessage: (sessionId: string, message: string) =>
     invoke<void>("send_chat_message", { sessionId, message }),
   listKnowledgeProjects: () => invoke<string[]>("list_knowledge_projects"),
-  listExperts: () => invoke<Expert[]>("list_experts"),
+  listExperts: (repoId?: string | null) =>
+    invoke<Expert[]>("list_experts", { repoId: repoId ?? null }),
   saveExpert: (expert: Expert) => invoke<Expert>("save_expert", { expert }),
   deleteExpert: (id: string) => invoke<void>("delete_expert", { id }),
   expertMemoryKey: (id: string) => `expert:${id}`,
@@ -245,6 +246,8 @@ export interface SessionSummary {
   title: string | null;
   task: string | null;
   branch: string | null;
+  repo_id: string | null;
+  repo: string | null;
   kind: string;
   status: string;
   current_step: number | null;

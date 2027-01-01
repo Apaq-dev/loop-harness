@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, type SessionDetail, type SessionSummary } from "./api";
+import { api, type Repo, type SessionDetail, type SessionSummary } from "./api";
 import type { PipelineSummary } from "./types";
 import { Icon } from "./icons";
 import { ChatView } from "./ChatView";
@@ -98,6 +98,8 @@ function NewSessionPanel({
   onChat: () => void;
   onClose: () => void;
 }) {
+  const [repos, setRepos] = useState<Repo[]>([]);
+  const [repoId, setRepoId] = useState<string>(() => localStorage.getItem("lh_last_repo") ?? "");
   const [recipes, setRecipes] = useState<PipelineSummary[]>([]);
   const [recipeId, setRecipeId] = useState("");
   const [task, setTask] = useState("");
@@ -105,17 +107,26 @@ function NewSessionPanel({
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    api.listPipelines().then((r) => {
-      setRecipes(r);
-      setRecipeId((cur) => cur || (r[0]?.id ?? ""));
-    });
+    api.listRepos().then((rs) => {
+      setRepos(rs);
+      setRepoId((cur) => (cur && rs.some((r) => r.id === cur) ? cur : rs[0]?.id ?? ""));
+    }).catch(() => {});
+    api.listPipelines().then(setRecipes).catch(() => {});
   }, []);
+
+  // Loops belonging to the chosen repo (legacy repo-less loops show everywhere).
+  const repoRecipes = recipes.filter((r) => !repoId || !r.repo_id || r.repo_id === repoId);
+  useEffect(() => {
+    setRecipeId((cur) => (repoRecipes.some((r) => r.id === cur) ? cur : repoRecipes[0]?.id ?? ""));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [repoId, recipes]);
 
   async function start() {
     if (!recipeId || busy) return;
     setBusy(true);
     setError(null);
     try {
+      if (repoId) localStorage.setItem("lh_last_repo", repoId);
       const sid = await api.runPipeline(recipeId, task || undefined);
       onLoop(sid); // drill straight into the new session
     } catch (e) {
@@ -143,10 +154,17 @@ function NewSessionPanel({
           }}
         />
         <div className="qs-row">
-          {recipes.length > 0 ? (
+          {repos.length > 1 && (
+            <select value={repoId} onChange={(e) => setRepoId(e.target.value)} title="which repo to run against">
+              {repos.map((r) => (
+                <option key={r.id} value={r.id}>{r.label}</option>
+              ))}
+            </select>
+          )}
+          {repoRecipes.length > 0 ? (
             <>
               <select value={recipeId} onChange={(e) => setRecipeId(e.target.value)} title="which loop to run">
-                {recipes.map((r) => (
+                {repoRecipes.map((r) => (
                   <option key={r.id} value={r.id}>{r.name}</option>
                 ))}
               </select>
@@ -156,7 +174,7 @@ function NewSessionPanel({
             </>
           ) : (
             <span className="muted">
-              No loops yet — add one in <strong>Loops</strong> to run a recipe on your task.
+              No loops in this repo yet — add one in <strong>Repos</strong> to run on your task.
             </span>
           )}
           <span className="spacer" />
@@ -223,8 +241,9 @@ function Grid({ onOpen }: { onOpen: (m: Mode) => void }) {
 
   const q = query.trim().toLowerCase();
   const matches = (s: SessionSummary) =>
-    !q || [s.title, s.task, s.branch, s.name].some((v) => v?.toLowerCase().includes(q));
+    !q || [s.title, s.task, s.branch, s.name, s.repo].some((v) => v?.toLowerCase().includes(q));
   const shown = list.filter(matches);
+  const repoCount = new Set(shown.map((s) => s.repo).filter(Boolean)).size;
   const waiting = shown.filter((s) => s.status === "waiting");
   const active = shown.filter((s) => s.status === "running");
   const rest = shown.filter((s) => s.status !== "running" && s.status !== "waiting");
@@ -319,6 +338,7 @@ function Grid({ onOpen }: { onOpen: (m: Mode) => void }) {
           <div className="scard-title">{titleOf(s)}</div>
         )}
         <div className="scard-meta muted">
+          {s.repo && <span className="repo-tag">{s.repo}</span>}
           {s.branch ? `${s.branch} · ` : ""}
           {progressText(s)}
           {" · "}
@@ -351,6 +371,7 @@ function Grid({ onOpen }: { onOpen: (m: Mode) => void }) {
         ) : (
           <span className="srow-name">{titleOf(s)}</span>
         )}
+        {s.repo && <span className="repo-tag">{s.repo}</span>}
         <span className="srow-step muted">{progressText(s)}</span>
         <span className="spacer" />
         {s.cost_usd > 0 && <span className="muted srow-cost">${s.cost_usd.toFixed(3)}</span>}
@@ -377,12 +398,13 @@ function Grid({ onOpen }: { onOpen: (m: Mode) => void }) {
         <h1 style={{ margin: 0 }}>Sessions</h1>
         <span className="muted">
           {active.length} running{waiting.length > 0 ? ` · ${waiting.length} blocked` : ""}
+          {repoCount > 1 ? ` · ${repoCount} repos` : ""}
         </span>
         <span className="spacer" />
         <input
           className="grow"
           style={{ maxWidth: 220 }}
-          placeholder="Search title, task, branch…"
+          placeholder="Search title, task, branch, repo…"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
@@ -434,9 +456,9 @@ function Grid({ onOpen }: { onOpen: (m: Mode) => void }) {
                 No recipes yet —{" "}
                 <button
                   className="linklike"
-                  onClick={() => window.dispatchEvent(new CustomEvent("lh:navigate", { detail: "pipelines" }))}
+                  onClick={() => window.dispatchEvent(new CustomEvent("lh:navigate", { detail: "repos" }))}
                 >
-                  open Loops
+                  open Repos
                 </button>{" "}
                 to add one (use <strong>Write docs + example</strong> to scaffold starters).
               </p>

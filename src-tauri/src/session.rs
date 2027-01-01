@@ -439,6 +439,10 @@ pub struct SessionSummary {
     pub task: Option<String>,
     /// The session worktree's branch, for display + search.
     pub branch: Option<String>,
+    /// The registered repo this session ran against (id + label), for the
+    /// global dashboard's repo pill + filter. (multi-repo)
+    pub repo_id: Option<String>,
+    pub repo: Option<String>,
     pub kind: String,
     pub status: String,
     pub current_step: Option<i64>,
@@ -504,7 +508,8 @@ fn sessions(conn: &Connection) -> Result<Vec<SessionSummary>, String> {
             "SELECT s.id, s.pipeline_id, s.status, s.current_step, s.started_at, s.ended_at,
                     s.pipeline_snapshot_json, s.kind,
                     (SELECT COUNT(*) FROM step_runs r WHERE r.session_id = s.id),
-                    s.cost_usd, s.tokens, s.title, s.run_vars_json, s.working_dir
+                    s.cost_usd, s.tokens, s.title, s.run_vars_json, s.working_dir,
+                    s.repo_id, (SELECT label FROM repos WHERE repos.id = s.repo_id)
              FROM sessions s ORDER BY s.started_at DESC",
         )
         .map_err(|e| e.to_string())?;
@@ -540,6 +545,8 @@ fn sessions(conn: &Connection) -> Result<Vec<SessionSummary>, String> {
                 title: row.get(11)?,
                 task,
                 branch,
+                repo_id: row.get(14)?,
+                repo: row.get(15)?,
                 kind: row.get(7)?,
                 status: row.get(2)?,
                 current_step,

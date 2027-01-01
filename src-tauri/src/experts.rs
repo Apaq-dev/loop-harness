@@ -131,12 +131,18 @@ pub(crate) fn context_for(conn: &Connection, repo_id: Option<&str>, role_id: &st
 // ---- commands ----
 
 #[tauri::command]
-pub fn list_experts(state: tauri::State<'_, Db>) -> Result<Vec<Expert>, String> {
+pub fn list_experts(
+    state: tauri::State<'_, Db>,
+    repo_id: Option<String>,
+) -> Result<Vec<Expert>, String> {
     let conn = state.0.lock().map_err(|e| e.to_string())?;
+    // `repo_id = None` → all experts; otherwise just that repo's. (multi-repo)
     let mut stmt = conn
-        .prepare(&format!("SELECT {COLS} FROM experts ORDER BY name"))
+        .prepare(&format!(
+            "SELECT {COLS} FROM experts WHERE (?1 IS NULL OR repo_id = ?1) ORDER BY name"
+        ))
         .map_err(|e| e.to_string())?;
-    let rows = stmt.query_map([], row).map_err(|e| e.to_string())?;
+    let rows = stmt.query_map(params![repo_id], row).map_err(|e| e.to_string())?;
     rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
 }
 

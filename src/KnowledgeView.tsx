@@ -7,9 +7,10 @@ const KINDS = ["convention", "fix", "pitfall", "pref"] as const;
  * Curate the project knowledge base. Entries are keyed by project (a pipeline's
  * working dir, or "default") and injected into agent prompts at run time.
  */
-export function KnowledgeView() {
+export function KnowledgeView({ repoPath, repoLabel }: { repoPath?: string; repoLabel?: string } = {}) {
   const [projects, setProjects] = useState<string[]>([]);
-  const [project, setProject] = useState("default");
+  // In a repo workspace the project is locked to the repo's path.
+  const [project, setProject] = useState(repoPath ?? "default");
   const [entries, setEntries] = useState<KnowledgeEntry[]>([]);
   const [kind, setKind] = useState<string>("convention");
   const [title, setTitle] = useState("");
@@ -31,8 +32,11 @@ export function KnowledgeView() {
   }
 
   useEffect(() => {
-    loadProjects();
-  }, []);
+    if (!repoPath) loadProjects();
+  }, [repoPath]);
+  useEffect(() => {
+    if (repoPath) setProject(repoPath);
+  }, [repoPath]);
   useEffect(() => {
     loadEntries(project);
   }, [project]);
@@ -66,20 +70,22 @@ export function KnowledgeView() {
           <strong>Knowledge</strong>
         </div>
         <div className="batchform">
-          <label className="field">
-            <span>Project</span>
-            <input
-              list="kprojects"
-              value={project}
-              onChange={(e) => setProject(e.target.value)}
-            />
-            <datalist id="kprojects">
-              {projects.map((p) => (
-                <option key={p} value={p} />
-              ))}
-              <option value="default" />
-            </datalist>
-          </label>
+          {!repoPath && (
+            <label className="field">
+              <span>Project</span>
+              <input
+                list="kprojects"
+                value={project}
+                onChange={(e) => setProject(e.target.value)}
+              />
+              <datalist id="kprojects">
+                {projects.map((p) => (
+                  <option key={p} value={p} />
+                ))}
+                <option value="default" />
+              </datalist>
+            </label>
+          )}
           <div className="row">
             <select value={kind} onChange={(e) => setKind(e.target.value)}>
               {KINDS.map((k) => (
@@ -97,7 +103,7 @@ export function KnowledgeView() {
 
       <main className="main">
         <div className="toolbar">
-          <h1 style={{ margin: 0 }}>{project}</h1>
+          <h1 style={{ margin: 0 }}>{repoLabel ?? project}</h1>
           <span className="muted">{entries.length} entries</span>
         </div>
         <p className="muted">

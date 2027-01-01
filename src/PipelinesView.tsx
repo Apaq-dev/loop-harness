@@ -4,7 +4,7 @@ import { emptyDefinition, type PipelineDefinition, type PipelineSummary } from "
 import { PipelineEditor } from "./PipelineEditor";
 import { RunConsole } from "./RunConsole";
 
-export function PipelinesView({ onChanged }: { onChanged?: () => void }) {
+export function PipelinesView({ onChanged, repoId }: { onChanged?: () => void; repoId?: string }) {
   const [list, setList] = useState<PipelineSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draft, setDraft] = useState<PipelineDefinition | null>(null);
@@ -45,7 +45,7 @@ export function PipelinesView({ onChanged }: { onChanged?: () => void }) {
   }
   async function scaffoldDocs() {
     try {
-      const path = await api.scaffoldRecipes(recipesDir || null);
+      const path = await api.scaffoldRecipes(recipesDir || null, repoId ?? null);
       setRecipeMsg(`Wrote RECIPES.md + example → ${path}. Point your agent here to edit the loop, then Reload.`);
     } catch (e) {
       setRecipeMsg(String(e));
@@ -67,7 +67,7 @@ export function PipelinesView({ onChanged }: { onChanged?: () => void }) {
   }
 
   async function refresh() {
-    setList(await api.listPipelines());
+    setList(await api.listPipelines(repoId ?? null));
     onChanged?.();
   }
 
@@ -99,7 +99,7 @@ export function PipelinesView({ onChanged }: { onChanged?: () => void }) {
     try {
       const saved = selectedId
         ? await api.updatePipeline(selectedId, draft)
-        : await api.createPipeline(draft);
+        : await api.createPipeline(draft, repoId ?? null);
       setSelectedId(saved.id);
       setDraft(saved.definition);
       setStatus(`Saved "${saved.definition.name}"`);

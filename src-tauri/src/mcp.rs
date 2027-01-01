@@ -110,7 +110,7 @@ fn tool_specs() -> Value {
         { "name": "loops_get", "description": "Read a loop's recipe YAML.", "inputSchema": obj(json!({ "name": { "type": "string" } }), &["name"]) },
         { "name": "loops_save", "description": "Create or improve a loop: validates the recipe YAML, writes it, and imports it.", "inputSchema": obj(json!({ "name": { "type": "string" }, "yaml": { "type": "string" } }), &["name", "yaml"]) },
         { "name": "loops_delete", "description": "Delete a loop's recipe file.", "inputSchema": obj(json!({ "name": { "type": "string" } }), &["name"]) },
-        { "name": "sessions_start", "description": "Start a session: run a loop on a task. Returns the session id. Pass 'vars' to bind launch placeholders (e.g. mr_iid, mr_branch, project).", "inputSchema": obj(json!({ "loop": { "type": "string" }, "task": { "type": "string" }, "vars": { "type": "object", "description": "Extra {{placeholder}} values, e.g. {\"mr_iid\":\"42\"}" } }), &["loop"]) },
+        { "name": "sessions_start", "description": "Start a session: run a loop on a task. Returns the session id. Pass 'vars' to bind launch placeholders (e.g. mr_iid, mr_branch, project). Pass 'repo' (label or path) when the same loop name exists in more than one repo.", "inputSchema": obj(json!({ "loop": { "type": "string" }, "task": { "type": "string" }, "repo": { "type": "string", "description": "Registered repo label or path, to disambiguate the loop." }, "vars": { "type": "object", "description": "Extra {{placeholder}} values, e.g. {\"mr_iid\":\"42\"}" } }), &["loop"]) },
         { "name": "sessions_list", "description": "List sessions (optionally filter by status).", "inputSchema": obj(json!({ "status": { "type": "string" } }), &[]) },
         { "name": "sessions_get", "description": "Get a session's progress: status, current step, blocked?, cost, and a recent log tail.", "inputSchema": obj(json!({ "id": { "type": "string" } }), &["id"]) },
         { "name": "sessions_continue", "description": "Continue a session paused at a checkpoint. 'guidance' steers later steps; set approved=false to request changes (a loop phase re-runs its agent with the guidance as feedback).", "inputSchema": obj(json!({ "id": { "type": "string" }, "guidance": { "type": "string" }, "approved": { "type": "boolean" } }), &["id"]) },
@@ -158,7 +158,7 @@ async fn call_tool(st: &McpState, params: Option<&Value>) -> Result<Value, Strin
                         .collect::<std::collections::BTreeMap<String, String>>()
                 })
                 .unwrap_or_default();
-            sessions_start(st, &s("loop").ok_or("loop required")?, s("task"), vars).await
+            sessions_start(st, &s("loop").ok_or("loop required")?, s("task"), vars, s("repo")).await
         }
         "sessions_list" => sessions_list(st, s("status")),
         "sessions_get" => sessions_get(st, &s("id").ok_or("id required")?),
@@ -369,11 +369,34 @@ async fn sessions_start(
     loop_name: &str,
     task: Option<String>,
     mut vars: std::collections::BTreeMap<String, String>,
+    repo: Option<String>,
 ) -> Result<String, String> {
     let pid = {
         let db = st.app.state::<Db>();
         let conn = db.0.lock().map_err(|e| e.to_string())?;
-        pipeline::list(&conn, None)?.into_iter().find(|p| p.name == loop_name).map(|p| p.id)
+        // Resolve an optional repo (by label or path) to scope the loop lookup,
+        // so same-named loops in different repos don't collide. (multi-repo)
+        let repo_id = match repo.as_deref() {
+            Some(r) => Some(
+                conn.query_row(
+                    "SELECT id FROM repos WHERE label = ?1 OR path = ?1",
+                    rusqlite::params![r],
+                    |x| x.get::<_, String>(0),
+                )
+                .map_err(|_| format!("No repo named '{r}'. Use the label or path of a registered repo."))?,
+            ),
+            None => None,
+        };
+        let matches: Vec<_> = pipeline::list(&conn, repo_id.as_deref())?
+            .into_iter()
+            .filter(|p| p.name == loop_name)
+            .collect();
+        if matches.len() > 1 {
+            return Err(format!(
+                "Multiple loops named '{loop_name}' across repos — pass 'repo' to pick one."
+            ));
+        }
+        matches.into_iter().next().map(|p| p.id)
     }
     .ok_or_else(|| format!("No loop named '{loop_name}'. Use loops_list to see them."))?;
     if let Some(t) = task.filter(|t| !t.trim().is_empty()) {
@@ -451,7 +474,7 @@ fn sessions_get(st: &McpState, id: &str) -> Result<String, String> {
 // ---- expert + knowledge tools ----
 
 fn experts_list(st: &McpState) -> Result<String, String> {
-    let xs = experts::list_experts(st.app.state::<Db>())?;
+    let xs = experts::list_experts(st.app.state::<Db>(), None)?;
     if xs.is_empty() {
         return Ok("No experts yet.".into());
     }
