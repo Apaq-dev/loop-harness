@@ -214,7 +214,7 @@ export function CheckpointChat({
           {status === "running" ? (
             <button title="interrupt this reply" onClick={() => api.stopChat(sessionId).catch(() => {})}>■</button>
           ) : (
-            <button onClick={send} disabled={!input.trim()}>Send</button>
+            <button className="btn primary" onClick={send} disabled={!input.trim()}>Send</button>
           )}
         </div>
         <div className="row">

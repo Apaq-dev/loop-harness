@@ -113,7 +113,7 @@ export function ExpertsView() {
         ) : (
           <>
             <div className="toolbar">
-              <button onClick={save}>Save</button>
+              <button className="btn primary" onClick={save}>Save</button>
               {draft.id && <button onClick={remove}>Delete</button>}
               <span className="spacer" />
               {draft.id && <code className="rid">role id: {draft.id}</code>}

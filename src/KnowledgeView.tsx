@@ -90,7 +90,7 @@ export function KnowledgeView() {
           </div>
           <textarea value={body} placeholder="what to remember…" onChange={(e) => setBody(e.target.value)} />
           <input value={tags} placeholder="tags (comma-separated)" onChange={(e) => setTags(e.target.value)} />
-          <button onClick={add}>+ add entry</button>
+          <button className="btn primary" onClick={add}>+ add entry</button>
           {error && <p className="err">{error}</p>}
         </div>
       </aside>

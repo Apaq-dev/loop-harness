@@ -181,7 +181,7 @@ export function PipelinesView({ onChanged }: { onChanged?: () => void }) {
         {draft ? (
           <>
             <div className="toolbar">
-              <button onClick={save}>{selectedId ? "Save" : "Create"}</button>
+              <button className="btn primary" onClick={save}>{selectedId ? "Save" : "Create"}</button>
               {selectedId && (
                 <input
                   className="grow"

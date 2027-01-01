@@ -155,7 +155,7 @@ export function SettingsView({
       </label>
 
       <div className="toolbar" style={{ marginTop: 18 }}>
-        <button onClick={save}>Save settings</button>
+        <button className="btn primary" onClick={save}>Save settings</button>
         {saved && <span className="ok">{saved}</span>}
       </div>
 

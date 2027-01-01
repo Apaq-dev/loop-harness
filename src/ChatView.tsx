@@ -182,7 +182,7 @@ export function ChatView({ sessionId, onCreated, onClose }: Props) {
         {status === "running" ? (
           <button onClick={() => sid && api.stopChat(sid).catch(() => {})} title="interrupt this turn">■ Stop</button>
         ) : (
-          <button onClick={send} disabled={!input.trim()}>Send</button>
+          <button className="btn primary" onClick={send} disabled={!input.trim()}>Send</button>
         )}
       </div>
     </div>
