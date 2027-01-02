@@ -188,6 +188,15 @@ pub fn remove_repo(state: tauri::State<'_, Db>, id: String) -> Result<(), String
     let path: Option<String> = conn
         .query_row("SELECT path FROM repos WHERE id = ?1", params![id], |r| r.get(0))
         .ok();
+    // (arch-M5) No DB-level FKs, so unlink the repo's rows by hand rather than
+    // leaving dangling repo_ids: loops + experts that referenced it become
+    // unassigned; past sessions keep their history but lose the (now-gone) repo.
+    for t in ["pipelines", "experts", "sessions"] {
+        let _ = conn.execute(
+            &format!("UPDATE {t} SET repo_id = NULL WHERE repo_id = ?1"),
+            params![id],
+        );
+    }
     conn.execute("DELETE FROM repos WHERE id = ?1", params![id])
         .map_err(|e| e.to_string())?;
     // If we removed the last-used repo, point `repo_path` at another (or clear).
