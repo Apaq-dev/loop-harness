@@ -685,25 +685,55 @@ async fn exec_step(
     Ok(outcome)
 }
 
-/// Run a loop step: repeat children until the gate passes or a termination
-/// condition trips. Returns whether the loop succeeded (gate passed).
-async fn exec_loop(
-    ctx: &Ctx<'_>,
+type BoxFut<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
+/// What an agent child needs for one iteration: its `claude` session, whether to
+/// resume it, and the fully-built prompt. `run_loop` decides these; the driver
+/// runs them. (arch-H2)
+pub(crate) struct AgentRunSpec {
+    pub claude_session: String,
+    pub resume: bool,
+    pub prompt: String,
+}
+
+/// The side effects `run_loop` needs, behind a seam so the loop's control logic
+/// (iterate / budget / STOP / feedback / checkpoint) is unit-testable against a
+/// fake, without a Tauri `AppHandle`. (arch-H2)
+trait LoopDriver {
+    /// Run one child of the loop. `agent` is `Some` for agent children.
+    fn run_child<'a>(
+        &'a mut self,
+        child: &'a Step,
+        ci: usize,
+        iteration: i64,
+        agent: Option<AgentRunSpec>,
+    ) -> BoxFut<'a, Result<StepOutcome, String>>;
+    /// Whether the run has been asked to stop.
+    fn cancelled(&self) -> bool;
+    /// Consume a `.loop/STOP` sentinel if present (recording it); `true` if it was.
+    fn take_stop(&mut self) -> bool;
+    /// Persist the loop checkpoint for crash-resume.
+    fn checkpoint(&mut self, step_index: usize, state: &LoopResume);
+    /// Wall-clock seconds spent in this loop (incl. time before a resume).
+    fn elapsed_secs(&self) -> u64;
+    /// Substitution vars for building agent prompts (`.loop/vars.env` + launch).
+    fn vars(&self) -> BTreeMap<String, String>;
+}
+
+/// The loop control flow: repeat the children until every step passes, a
+/// termination condition trips, the run is cancelled, or `.loop/STOP` appears.
+/// All I/O is delegated to `driver`, so this is the pure, testable core. (arch-H2)
+async fn run_loop<D: LoopDriver>(
+    driver: &mut D,
     loop_step: &LoopStep,
     step_index: usize,
     resume: Option<LoopResume>,
 ) -> Result<bool, String> {
     let term = &loop_step.termination;
     let max = term.max_iterations.unwrap_or(u32::MAX);
-    let start = Instant::now();
-    // (M4) Seconds already spent before this resume; added to the live clock so
-    // a `time_budget` isn't reset by resuming.
-    let prior_elapsed = resume.as_ref().map(|r| r.elapsed_secs).unwrap_or(0);
-    let elapsed = || prior_elapsed + start.elapsed().as_secs();
 
-    // Stable claude session per agent child so retries resume the same context.
-    // On a resume, these are restored from the checkpoint so iteration count,
-    // agent threads, and budget continue rather than restart.
+    // Restore (or start) the loop state: iteration, per-child claude threads,
+    // which children have run (→ feedback prompt), accumulated budget.
     let r = resume.unwrap_or_default();
     let mut agent_sessions: HashMap<String, String> = r.agent_sessions.into_iter().collect();
     let mut used: HashSet<String> = r.used.into_iter().collect();
@@ -717,76 +747,45 @@ async fn exec_loop(
         if iteration > max {
             return Ok(false); // exhausted without the gate passing
         }
-        if ctx.cancel.load(Ordering::Relaxed) {
+        if driver.cancelled() {
             return Ok(false); // cancelled; run_pipeline marks the session
         }
-
         // (H4) Stop BEFORE paying for another iteration if a budget already
         // tripped — the post-iteration check only catches it after spending.
         // Skip on the first iteration so a fresh loop always runs once.
-        if iteration > 1 && budget_exceeded(term, elapsed(), total_cost, total_tokens) {
+        if iteration > 1 && budget_exceeded(term, driver.elapsed_secs(), total_cost, total_tokens) {
             return Ok(false);
         }
-
-        // (#18) An agent can end the loop early by writing `.loop/STOP` (e.g. a
-        // prerequisite is missing). The loop ends as not-passed; its content is
-        // surfaced in the log.
-        if let Ok(stop) = std::fs::read_to_string(ctx.default_cwd.join(".loop").join("STOP")) {
-            // (M6) Consume it, so it ends only THIS loop — not every later phase
-            // whose loop would re-read the lingering file and bail immediately.
-            let _ = std::fs::remove_file(ctx.default_cwd.join(".loop").join("STOP"));
-            let _ = ctx.app.emit(
-                "run:log",
-                executor::LogEvent {
-                    session_id: ctx.session_id.to_string(),
-                    step_run_id: ctx.session_id.to_string(),
-                    stream: "agent",
-                    line: format!("[loop stopped early] {}", stop.trim()),
-                },
-            );
-            // (#14) Persist the reason as an artifact so it survives the run.
-            let _ = std::fs::create_dir_all(ctx.sessions_dir);
-            let p = ctx.sessions_dir.join("stop-reason.txt");
-            if std::fs::write(&p, stop.trim()).is_ok() {
-                let meta = serde_json::json!({ "title": "loop stopped early" }).to_string();
-                let _ = with_conn(ctx.app, |c| {
-                    session::upsert_artifact(c, ctx.session_id, None, "text", &p.to_string_lossy(), Some(&meta))
-                });
-            }
+        // (#18) An agent can end the loop early via `.loop/STOP`; the driver
+        // consumes + records it (#14/M6). The loop ends as not-passed.
+        if driver.take_stop() {
             return Ok(false);
         }
 
         // Run children in order. (#13) The iteration fails on the FIRST failing
-        // step (gate or otherwise) — we stop there and feed its output back —
-        // rather than letting a later gate's pass mask an earlier failure.
+        // step — we stop there and feed its output back — rather than letting a
+        // later gate's pass mask an earlier failure.
+        let vars = driver.vars();
         let mut iter_ok = true;
         for (ci, child) in loop_step.steps.iter().enumerate() {
-            let outcome = match &child.kind {
-                StepKind::Agent(a) => {
-                    let csess = agent_sessions
-                        .entry(child.id.clone())
-                        .or_insert_with(|| Uuid::new_v4().to_string())
-                        .clone();
-                    let resume = used.contains(&child.id);
-                    let prompt = if resume {
-                        feedback_prompt(loop_step.feedback_prompt.as_deref(), &last_gate_output)
-                    } else {
-                        substitute(&a.prompt, &effective_vars(ctx.default_cwd, ctx.vars))
-                    };
-                    used.insert(child.id.clone());
-                    let run = AgentRun {
-                        claude_session: &csess,
-                        resume,
-                        prompt: &prompt,
-                    };
-                    exec_step(ctx, child, ci, iteration as i64, Some(&run)).await?
-                }
-                StepKind::Parallel(p) => {
-                    exec_parallel(ctx, &child.name, &child.id, p, ci, iteration as i64).await?
-                }
-                _ => exec_step(ctx, child, ci, iteration as i64, None).await?,
+            let agent = if let StepKind::Agent(a) = &child.kind {
+                // Stable claude session per agent child so retries resume context.
+                let csess = agent_sessions
+                    .entry(child.id.clone())
+                    .or_insert_with(|| Uuid::new_v4().to_string())
+                    .clone();
+                let resume = used.contains(&child.id);
+                let prompt = if resume {
+                    feedback_prompt(loop_step.feedback_prompt.as_deref(), &last_gate_output)
+                } else {
+                    substitute(&a.prompt, &vars)
+                };
+                used.insert(child.id.clone());
+                Some(AgentRunSpec { claude_session: csess, resume, prompt })
+            } else {
+                None
             };
-
+            let outcome = driver.run_child(child, ci, iteration as i64, agent).await?;
             total_cost += outcome.cost_usd;
             total_tokens += outcome.tokens;
             if outcome.status != "passed" {
@@ -807,27 +806,119 @@ async fn exec_loop(
 
         // Checkpoint after each completed iteration so a crash resumes at the
         // next iteration with the same agent threads + budget.
-        let checkpoint = RunResume {
+        driver.checkpoint(
             step_index,
-            loop_state: LoopResume {
+            &LoopResume {
                 iteration,
                 agent_sessions: agent_sessions.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
                 used: used.iter().cloned().collect(),
                 cost_usd: total_cost,
                 tokens: total_tokens,
                 last_gate_output: last_gate_output.clone(),
-                elapsed_secs: elapsed(),
+                elapsed_secs: driver.elapsed_secs(),
             },
-        };
-        if let Ok(j) = serde_json::to_string(&checkpoint) {
-            let _ = with_conn(ctx.app, |c| session::set_resume_state(c, ctx.session_id, Some(&j)));
-        }
+        );
 
         // Budget-based termination (checked after a full iteration).
-        if budget_exceeded(term, elapsed(), total_cost, total_tokens) {
+        if budget_exceeded(term, driver.elapsed_secs(), total_cost, total_tokens) {
             return Ok(false);
         }
     }
+}
+
+/// The production `LoopDriver`: runs children through `exec_step`/`exec_parallel`
+/// and performs the loop's real I/O (STOP file, checkpoint persistence, time).
+struct RealLoopDriver<'c> {
+    ctx: &'c Ctx<'c>,
+    start: Instant,
+    prior_elapsed: u64,
+}
+
+impl<'c> LoopDriver for RealLoopDriver<'c> {
+    fn run_child<'a>(
+        &'a mut self,
+        child: &'a Step,
+        ci: usize,
+        iteration: i64,
+        agent: Option<AgentRunSpec>,
+    ) -> BoxFut<'a, Result<StepOutcome, String>> {
+        Box::pin(async move {
+            match &child.kind {
+                StepKind::Parallel(p) => {
+                    exec_parallel(self.ctx, &child.name, &child.id, p, ci, iteration).await
+                }
+                _ => {
+                    let run = agent.as_ref().map(|s| AgentRun {
+                        claude_session: &s.claude_session,
+                        resume: s.resume,
+                        prompt: &s.prompt,
+                    });
+                    exec_step(self.ctx, child, ci, iteration, run.as_ref()).await
+                }
+            }
+        })
+    }
+
+    fn cancelled(&self) -> bool {
+        self.ctx.cancel.load(Ordering::Relaxed)
+    }
+
+    fn take_stop(&mut self) -> bool {
+        let stop_path = self.ctx.default_cwd.join(".loop").join("STOP");
+        let Ok(stop) = std::fs::read_to_string(&stop_path) else {
+            return false;
+        };
+        // (M6) Consume it, so it ends only THIS loop, not every later phase.
+        let _ = std::fs::remove_file(&stop_path);
+        let _ = self.ctx.app.emit(
+            "run:log",
+            executor::LogEvent {
+                session_id: self.ctx.session_id.to_string(),
+                step_run_id: self.ctx.session_id.to_string(),
+                stream: "agent",
+                line: format!("[loop stopped early] {}", stop.trim()),
+            },
+        );
+        // (#14) Persist the reason as an artifact so it survives the run.
+        let _ = std::fs::create_dir_all(self.ctx.sessions_dir);
+        let p = self.ctx.sessions_dir.join("stop-reason.txt");
+        if std::fs::write(&p, stop.trim()).is_ok() {
+            let meta = serde_json::json!({ "title": "loop stopped early" }).to_string();
+            let _ = with_conn(self.ctx.app, |c| {
+                session::upsert_artifact(c, self.ctx.session_id, None, "text", &p.to_string_lossy(), Some(&meta))
+            });
+        }
+        true
+    }
+
+    fn checkpoint(&mut self, step_index: usize, state: &LoopResume) {
+        let cp = RunResume { step_index, loop_state: state.clone() };
+        if let Ok(j) = serde_json::to_string(&cp) {
+            let _ = with_conn(self.ctx.app, |c| session::set_resume_state(c, self.ctx.session_id, Some(&j)));
+        }
+    }
+
+    fn elapsed_secs(&self) -> u64 {
+        self.prior_elapsed + self.start.elapsed().as_secs()
+    }
+
+    fn vars(&self) -> BTreeMap<String, String> {
+        effective_vars(self.ctx.default_cwd, self.ctx.vars)
+    }
+}
+
+/// Run a loop step: repeat children until the gate passes or a termination
+/// condition trips. Returns whether the loop succeeded (gate passed).
+async fn exec_loop(
+    ctx: &Ctx<'_>,
+    loop_step: &LoopStep,
+    step_index: usize,
+    resume: Option<LoopResume>,
+) -> Result<bool, String> {
+    // (M4) Seconds already spent before this resume, so `time_budget` isn't reset.
+    let prior_elapsed = resume.as_ref().map(|r| r.elapsed_secs).unwrap_or(0);
+    let mut driver = RealLoopDriver { ctx, start: Instant::now(), prior_elapsed };
+    run_loop(&mut driver, loop_step, step_index, resume).await
 }
 
 /// Run a parallel step: its children execute concurrently (fan-out of experts).
@@ -1456,5 +1547,156 @@ mod tests {
         let merged = with_loop_env(&cmd, &[("LOOP_SESSION_ID".into(), "real".into())]);
         assert_eq!(merged.env.get("LOOP_SESSION_ID").unwrap(), "real");
         assert_eq!(merged.env.get("KEEP").unwrap(), "mine");
+    }
+
+    // ---- Loop engine control logic, via a fake driver (arch-H2) ----
+
+    use crate::model::{AgentStep, CommandStep, SuccessCriteria};
+    use std::collections::VecDeque;
+
+    struct ChildCall {
+        name: String,
+        resume: Option<bool>,
+        prompt: Option<String>,
+    }
+
+    #[derive(Default)]
+    struct FakeDriver {
+        scripted: VecDeque<StepOutcome>,
+        cancelled: bool,
+        stop: bool,
+        elapsed: u64,
+        checkpoints: Vec<LoopResume>,
+        calls: Vec<ChildCall>,
+    }
+
+    impl LoopDriver for FakeDriver {
+        fn run_child<'a>(
+            &'a mut self,
+            child: &'a Step,
+            _ci: usize,
+            _iteration: i64,
+            agent: Option<AgentRunSpec>,
+        ) -> BoxFut<'a, Result<StepOutcome, String>> {
+            let out = self.scripted.pop_front().unwrap_or_else(|| oc("passed", "", 0.0));
+            self.calls.push(ChildCall {
+                name: child.name.clone(),
+                resume: agent.as_ref().map(|a| a.resume),
+                prompt: agent.map(|a| a.prompt),
+            });
+            Box::pin(async move { Ok(out) })
+        }
+        fn cancelled(&self) -> bool { self.cancelled }
+        fn take_stop(&mut self) -> bool { self.stop }
+        fn checkpoint(&mut self, _step_index: usize, state: &LoopResume) { self.checkpoints.push(state.clone()); }
+        fn elapsed_secs(&self) -> u64 { self.elapsed }
+        fn vars(&self) -> BTreeMap<String, String> { BTreeMap::new() }
+    }
+
+    fn oc(status: &str, captured: &str, cost: f64) -> StepOutcome {
+        StepOutcome { status: status.into(), captured: captured.into(), cost_usd: cost, tokens: 0 }
+    }
+    fn agent(id: &str) -> Step {
+        Step {
+            id: id.into(),
+            name: id.into(),
+            kind: StepKind::Agent(AgentStep { role_id: id.into(), prompt: "do {{task}}".into(), cwd: None, add_dirs: vec![] }),
+        }
+    }
+    fn gate(id: &str) -> Step {
+        Step {
+            id: id.into(),
+            name: id.into(),
+            kind: StepKind::Command(CommandStep {
+                command: "test".into(),
+                shell: Default::default(),
+                cwd: None,
+                env: Default::default(),
+                success: SuccessCriteria::ExitZero,
+            }),
+        }
+    }
+    fn term(max: Option<u32>, cost: Option<f64>) -> Termination {
+        Termination { max_iterations: max, time_budget_secs: None, cost_budget_usd: cost, token_budget: None }
+    }
+    fn lp(steps: Vec<Step>, term: Termination, feedback: Option<&str>) -> LoopStep {
+        LoopStep { steps, gate_step_id: None, termination: term, feedback_prompt: feedback.map(str::to_string) }
+    }
+
+    #[tokio::test]
+    async fn loop_passes_on_first_clean_iteration() {
+        let mut d = FakeDriver { scripted: [oc("passed", "", 0.0), oc("passed", "", 0.0)].into(), ..Default::default() };
+        let l = lp(vec![agent("coder"), gate("tests")], term(Some(5), None), None);
+        assert_eq!(run_loop(&mut d, &l, 0, None).await.unwrap(), true);
+        assert_eq!(d.calls.len(), 2); // one iteration
+        assert!(d.checkpoints.is_empty());
+        assert_eq!(d.calls[0].resume, Some(false)); // first agent run is fresh
+    }
+
+    #[tokio::test]
+    async fn loop_retries_until_gate_passes_and_feeds_output_back() {
+        // iter1: agent ok, gate fails ("boom"); iter2: agent ok, gate ok.
+        let mut d = FakeDriver {
+            scripted: [oc("passed", "", 0.0), oc("failed", "boom", 0.0), oc("passed", "", 0.0), oc("passed", "", 0.0)].into(),
+            ..Default::default()
+        };
+        let l = lp(vec![agent("coder"), gate("tests")], term(Some(8), None), Some("Fix:\n{{gate_output}}"));
+        assert_eq!(run_loop(&mut d, &l, 0, None).await.unwrap(), true);
+        assert_eq!(d.calls.len(), 4); // two iterations
+        assert_eq!(d.checkpoints.len(), 1); // one failed iteration checkpointed
+        // iter2's agent (calls[2]) resumes its thread with the gate output fed back.
+        assert_eq!(d.calls[2].resume, Some(true));
+        assert!(d.calls[2].prompt.as_ref().unwrap().contains("boom"));
+    }
+
+    #[tokio::test]
+    async fn loop_stops_at_max_iterations() {
+        let mut d = FakeDriver {
+            scripted: [oc("passed", "", 0.0), oc("failed", "x", 0.0), oc("passed", "", 0.0), oc("failed", "x", 0.0)].into(),
+            ..Default::default()
+        };
+        let l = lp(vec![agent("coder"), gate("tests")], term(Some(2), None), None);
+        assert_eq!(run_loop(&mut d, &l, 0, None).await.unwrap(), false);
+        assert_eq!(d.calls.len(), 4); // exactly 2 iterations, then iteration 3 > max → stop
+    }
+
+    #[tokio::test]
+    async fn loop_stops_when_cost_budget_trips() {
+        let mut d = FakeDriver {
+            scripted: [oc("passed", "", 3.0), oc("failed", "x", 3.0), oc("passed", "", 0.0), oc("passed", "", 0.0)].into(),
+            ..Default::default()
+        };
+        // $6 spent in iter1 ≥ $5 cap → stop after the iteration, never run iter2.
+        let l = lp(vec![agent("coder"), gate("tests")], term(Some(10), Some(5.0)), None);
+        assert_eq!(run_loop(&mut d, &l, 0, None).await.unwrap(), false);
+        assert_eq!(d.calls.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn loop_stops_on_stop_sentinel() {
+        let mut d = FakeDriver { stop: true, ..Default::default() };
+        let l = lp(vec![agent("coder"), gate("tests")], term(Some(5), None), None);
+        assert_eq!(run_loop(&mut d, &l, 0, None).await.unwrap(), false);
+        assert!(d.calls.is_empty()); // bailed before running any child
+    }
+
+    #[tokio::test]
+    async fn loop_resumes_from_checkpoint() {
+        // Restored state: already on iteration 1, coder thread used → it resumes.
+        let resume = LoopResume {
+            iteration: 1,
+            agent_sessions: [("coder".to_string(), "claude-xyz".to_string())].into(),
+            used: vec!["coder".to_string()],
+            cost_usd: 0.0,
+            tokens: 0,
+            last_gate_output: "prev failure".to_string(),
+            elapsed_secs: 0,
+        };
+        let mut d = FakeDriver { scripted: [oc("passed", "", 0.0), oc("passed", "", 0.0)].into(), ..Default::default() };
+        let l = lp(vec![agent("coder"), gate("tests")], term(Some(8), None), Some("{{gate_output}}"));
+        assert_eq!(run_loop(&mut d, &l, 0, Some(resume)).await.unwrap(), true);
+        // The restored coder resumes (not a fresh thread) and carries prior output.
+        assert_eq!(d.calls[0].resume, Some(true));
+        assert!(d.calls[0].prompt.as_ref().unwrap().contains("prev failure"));
     }
 }
