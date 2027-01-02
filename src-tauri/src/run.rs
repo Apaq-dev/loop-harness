@@ -389,6 +389,39 @@ fn loop_env(ctx: &Ctx<'_>, step: &Step, iteration: i64) -> Vec<(String, String)>
     v
 }
 
+/// The outcome of a `wait` checkpoint once the dev has acted — the pure decision,
+/// separate from the I/O around it. (arch-H2)
+struct WaitDecision {
+    /// Resulting step status: "passed" (approve) or "failed" (revise / cancel).
+    status: &'static str,
+    /// Feedback fed back as `{{gate_output}}` when the dev requested changes.
+    captured: String,
+    /// Steering text to expose to later agent steps as `{{guidance}}` (if typed).
+    steer: Option<String>,
+    /// `(approved, text)` to persist on the step run; `None` when cancelled.
+    note: Option<(bool, String)>,
+}
+
+/// Turn a checkpoint's inputs into its outcome. Cancel → failed (no note).
+/// Approve → passed. Request-changes → failed, with the typed feedback as the
+/// output a loop phase re-runs its agent against. (arch-H2)
+fn wait_decision(cancelled: bool, approved: bool, guidance: Option<String>) -> WaitDecision {
+    if cancelled {
+        return WaitDecision { status: "failed", captured: String::new(), steer: None, note: None };
+    }
+    let note = Some((approved, guidance.clone().unwrap_or_default()));
+    if approved {
+        WaitDecision { status: "passed", captured: String::new(), steer: guidance, note }
+    } else {
+        WaitDecision {
+            status: "failed",
+            captured: guidance.clone().unwrap_or_else(|| "Please revise.".into()),
+            steer: guidance,
+            note,
+        }
+    }
+}
+
 /// A command step with the `LOOP_*` identity folded into its env (authoritative,
 /// so a recipe can't shadow it). (#31)
 fn with_loop_env(cmd: &CommandStep, env: &[(String, String)]) -> CommandStep {
@@ -621,32 +654,28 @@ async fn exec_step(
             // (#32) Woken by stop_session → end the checkpoint without approving.
             // drive's cancel check then marks the session cancelled; no later step
             // runs. Otherwise apply the dev's decision.
-            if ctx.cancel.load(Ordering::Relaxed) {
-                outcome.status = "failed".into();
-            } else {
-                let guidance_text = sig.guidance.lock().ok().and_then(|mut g| g.take());
-                let approved = sig.approved.lock().ok().and_then(|a| *a).unwrap_or(true);
-                if let Some(text) = guidance_text.clone() {
-                    if let Ok(mut gv) = ctx.guidance.lock() {
-                        *gv = text;
-                    }
-                }
-                // (#31) Keep what the dev typed + their decision on this step run.
-                let note = guidance_text.clone().unwrap_or_default();
-                let _ = with_conn(ctx.app, |c| {
-                    session::set_step_note(c, &step_run_id, Some(approved), &note)
-                });
-                with_conn(ctx.app, |c| session::set_status(c, ctx.session_id, "running"))?;
-                emit_status(ctx.app, ctx.session_id, "running");
-                // Approve → the wait passes. Request-changes → it "fails" with the
-                // feedback as output, so a loop phase re-runs its agent to revise.
-                if approved {
-                    outcome.status = "passed".into();
-                } else {
-                    outcome.status = "failed".into();
-                    outcome.captured = guidance_text.unwrap_or_else(|| "Please revise.".into());
+            let cancelled = ctx.cancel.load(Ordering::Relaxed);
+            let guidance_text = sig.guidance.lock().ok().and_then(|mut g| g.take());
+            let approved = sig.approved.lock().ok().and_then(|a| *a).unwrap_or(true);
+            let decision = wait_decision(cancelled, approved, guidance_text);
+
+            if let Some(text) = &decision.steer {
+                if let Ok(mut gv) = ctx.guidance.lock() {
+                    *gv = text.clone();
                 }
             }
+            if let Some((note_approved, note_text)) = &decision.note {
+                // (#31) Keep what the dev typed + their decision on this step run.
+                let _ = with_conn(ctx.app, |c| {
+                    session::set_step_note(c, &step_run_id, Some(*note_approved), note_text)
+                });
+            }
+            if !cancelled {
+                with_conn(ctx.app, |c| session::set_status(c, ctx.session_id, "running"))?;
+                emit_status(ctx.app, ctx.session_id, "running");
+            }
+            outcome.status = decision.status.into();
+            outcome.captured = decision.captured;
         }
         // Containers (loop/parallel) are run by exec_loop/exec_parallel, not here.
         StepKind::Loop(_) | StepKind::Parallel(_) => outcome.status = "skipped".into(),
@@ -1547,6 +1576,38 @@ mod tests {
         let merged = with_loop_env(&cmd, &[("LOOP_SESSION_ID".into(), "real".into())]);
         assert_eq!(merged.env.get("LOOP_SESSION_ID").unwrap(), "real");
         assert_eq!(merged.env.get("KEEP").unwrap(), "mine");
+    }
+
+    #[test]
+    fn wait_decision_cases() {
+        // Cancelled → failed, nothing persisted/steered.
+        let d = wait_decision(true, true, Some("ignored".into()));
+        assert_eq!(d.status, "failed");
+        assert!(d.note.is_none() && d.steer.is_none() && d.captured.is_empty());
+
+        // Approve, with steering text → passed; steer + note carry the text.
+        let d = wait_decision(false, true, Some("focus on tests".into()));
+        assert_eq!(d.status, "passed");
+        assert!(d.captured.is_empty());
+        assert_eq!(d.steer.as_deref(), Some("focus on tests"));
+        assert_eq!(d.note, Some((true, "focus on tests".into())));
+
+        // Approve, no text → passed; note records the approval, no steer.
+        let d = wait_decision(false, true, None);
+        assert_eq!(d.status, "passed");
+        assert_eq!(d.note, Some((true, String::new())));
+        assert!(d.steer.is_none());
+
+        // Request changes with feedback → failed; feedback becomes the output.
+        let d = wait_decision(false, false, Some("tighten the copy".into()));
+        assert_eq!(d.status, "failed");
+        assert_eq!(d.captured, "tighten the copy");
+        assert_eq!(d.note, Some((false, "tighten the copy".into())));
+
+        // Request changes with no text → failed with a default feedback line.
+        let d = wait_decision(false, false, None);
+        assert_eq!(d.status, "failed");
+        assert_eq!(d.captured, "Please revise.");
     }
 
     // ---- Loop engine control logic, via a fake driver (arch-H2) ----
