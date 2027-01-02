@@ -332,7 +332,11 @@ pub fn send_checkpoint_message(app: AppHandle, session_id: String, message: Stri
         m.insert(session_id.clone(), cancel.clone());
     }
 
+    // (arch-H1) Own the agent thread for the whole turn, so the loop can't resume
+    // the same claude session concurrently if the dev clicks Approve mid-reply.
+    let agent_lock = crate::run::agent_lock(&app, &session_id);
     tauri::async_runtime::spawn(async move {
+        let _owned = agent_lock.lock().await;
         let _ = app.emit(
             "chat:status",
             ChatStatusEvent { session_id: session_id.clone(), status: "running".into() },

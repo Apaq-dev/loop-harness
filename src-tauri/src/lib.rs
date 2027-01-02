@@ -69,6 +69,7 @@ pub fn run() {
             app.manage(run::Cancels::default());
             app.manage(run::Waits::default());
             app.manage(run::Steers::default());
+            app.manage(run::AgentLocks::default());
             app.manage(chat::ChatCancels::default());
             // Crash recovery: pick up the just-interrupted runs where they left
             // off (fine-grained resume), unless the user disabled it.

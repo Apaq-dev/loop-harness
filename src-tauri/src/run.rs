@@ -50,6 +50,22 @@ pub struct Waits(pub Mutex<HashMap<String, Arc<WaitSignal>>>);
 #[derive(Default)]
 pub struct Steers(pub Mutex<HashMap<String, Arc<Mutex<String>>>>);
 
+/// Per-session ownership lock for the agent's `claude` thread. Both the loop
+/// driver (when it resumes after a checkpoint) and the checkpoint chat (for the
+/// duration of a turn) acquire it, so the same claude session is never resumed by
+/// two writers at once — correctness no longer rests on a membership check. (arch-H1)
+#[derive(Default)]
+pub struct AgentLocks(pub Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>);
+
+/// Get (or create) the agent lock for a session.
+pub fn agent_lock(app: &AppHandle, session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    let reg = app.state::<AgentLocks>();
+    let mut map = reg.0.lock().unwrap();
+    map.entry(session_id.to_string())
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
+
 /// Set steering text for a running session; the next agent step folds it into
 /// its prompt as `{{guidance}}`. Unlike a `wait`, this doesn't pause anything.
 #[tauri::command]
@@ -541,6 +557,16 @@ async fn exec_step(
                 outcome.tokens = o.tokens;
                 exit_code = o.exit_code;
                 log_ref = Some(log_str());
+                // (L1) Agents don't emit gate output; if one FAILS inside a loop,
+                // give the retry something concrete to feed back instead of the
+                // generic "checks did not pass".
+                if !o.passed {
+                    outcome.captured = format!(
+                        "The '{}' agent step did not complete successfully (exit {}). See its step log.",
+                        step.name,
+                        o.exit_code.map(|c| c.to_string()).unwrap_or_else(|| "?".into())
+                    );
+                }
             }
             None => outcome.status = "failed".into(),
         },
@@ -576,6 +602,14 @@ async fn exec_step(
             emit_status(ctx.app, ctx.session_id, "waiting");
 
             sig.notify.notified().await;
+
+            // (arch-H1) Take back ownership of the agent thread before resuming:
+            // block until any in-flight checkpoint chat turn finishes, so the loop
+            // never `--resume`s the same claude session a chat turn still holds.
+            {
+                let lock = agent_lock(ctx.app, ctx.session_id);
+                let _owned = lock.lock().await;
+            }
 
             ctx.app
                 .state::<Waits>()

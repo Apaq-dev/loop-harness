@@ -588,8 +588,15 @@ pub async fn run_agent(
                             is_error = err_flag;
                             cost_usd = v.get("total_cost_usd").and_then(Value::as_f64).unwrap_or(0.0);
                             if let Some(u) = v.get("usage") {
-                                tokens = u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0)
-                                    + u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
+                                // Count every token class the CLI reports, not just
+                                // input+output — cache read/creation dominate on a
+                                // resumed thread, so a token_budget was a big
+                                // underestimate without them. (arch-M1)
+                                let c = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
+                                tokens = c("input_tokens")
+                                    + c("output_tokens")
+                                    + c("cache_creation_input_tokens")
+                                    + c("cache_read_input_tokens");
                             }
                         }
                         if let Some((kind, text)) = humanize(&v) {
