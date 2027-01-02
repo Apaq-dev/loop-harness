@@ -118,11 +118,11 @@ fn tool_specs() -> Value {
         { "name": "sessions_resume", "description": "Resume an interrupted session from where it stopped.", "inputSchema": obj(json!({ "id": { "type": "string" } }), &["id"]) },
         { "name": "sessions_rename", "description": "Set a session's title (empty reverts to the default). A recipe can also set it mid-run via .loop/title.txt.", "inputSchema": obj(json!({ "id": { "type": "string" }, "title": { "type": "string" } }), &["id"]) },
         { "name": "sessions_facts", "description": "Get a session's facts as JSON: status, cost/tokens, every step run (name, kind, round, status, exit, cost, log path), and the checkpoint history. The same contract a step reads from .loop/session.json in its worktree.", "inputSchema": obj(json!({ "id": { "type": "string" } }), &["id"]) },
-        { "name": "experts_list", "description": "List the agent experts (reusable personas; a recipe role with a matching id inherits the expert's prompt + memory).", "inputSchema": obj(json!({}), &[]) },
-        { "name": "experts_save", "description": "Create or update an expert persona. Use an 'id' that matches the recipe role it should back (e.g. monolith-coder).", "inputSchema": obj(json!({ "id": { "type": "string" }, "name": { "type": "string" }, "system_prompt": { "type": "string" }, "model": { "type": "string" }, "permission": { "type": "string", "description": "default|acceptEdits|plan|bypassPermissions" }, "domain": { "type": "string" }, "mcp": { "type": "array", "description": "Default MCP server names a matching role inherits when it omits mcp:" } }), &["name"]) },
-        { "name": "experts_delete", "description": "Delete an expert by id.", "inputSchema": obj(json!({ "id": { "type": "string" } }), &["id"]) },
-        { "name": "knowledge_add", "description": "Add a memory/knowledge entry. Set 'expert' to attach it to an expert's memory, or 'project' (defaults to 'default').", "inputSchema": obj(json!({ "expert": { "type": "string" }, "project": { "type": "string" }, "kind": { "type": "string", "description": "convention|fix|pitfall|pref" }, "title": { "type": "string" }, "body": { "type": "string" }, "tags": { "type": "string" }, "weight": { "type": "number", "description": "Relevance multiplier (default 1.0); raise for must-always-apply rules." } }), &["title", "body"]) },
-        { "name": "knowledge_list", "description": "List memory/knowledge entries for an 'expert' or 'project'.", "inputSchema": obj(json!({ "expert": { "type": "string" }, "project": { "type": "string" } }), &[]) },
+        { "name": "experts_list", "description": "List the agent experts (reusable personas; a recipe role matching an expert's role id inherits its prompt + memory). Pass 'repo' (label/path) to scope to one repo.", "inputSchema": obj(json!({ "repo": { "type": "string" } }), &[]) },
+        { "name": "experts_save", "description": "Create or update an expert persona. Set 'id' to the recipe role id it backs (e.g. monolith-coder) and 'repo' (label/path) to the repo it belongs to (defaults to the sole repo). Experts are scoped per repo.", "inputSchema": obj(json!({ "id": { "type": "string", "description": "the recipe role id this expert backs" }, "repo": { "type": "string" }, "name": { "type": "string" }, "system_prompt": { "type": "string" }, "model": { "type": "string" }, "permission": { "type": "string", "description": "default|acceptEdits|plan|bypassPermissions" }, "domain": { "type": "string" }, "mcp": { "type": "array", "description": "Default MCP server names a matching role inherits when it omits mcp:" } }), &["name"]) },
+        { "name": "experts_delete", "description": "Delete an expert. Pass its role id (+ 'repo' to disambiguate) or its surrogate id from experts_list.", "inputSchema": obj(json!({ "id": { "type": "string" }, "repo": { "type": "string" } }), &["id"]) },
+        { "name": "knowledge_add", "description": "Add a memory/knowledge entry. Set 'expert' (a role id) + 'repo' to attach it to that expert's memory, or 'project' (defaults to 'default', which is the repo path for a run). Create the expert first with experts_save.", "inputSchema": obj(json!({ "expert": { "type": "string", "description": "a role id; attach this memory to that expert" }, "repo": { "type": "string" }, "project": { "type": "string" }, "kind": { "type": "string", "description": "convention|fix|pitfall|pref" }, "title": { "type": "string" }, "body": { "type": "string" }, "tags": { "type": "string" }, "weight": { "type": "number", "description": "Relevance multiplier (default 1.0); raise for must-always-apply rules." } }), &["title", "body"]) },
+        { "name": "knowledge_list", "description": "List memory/knowledge entries for an 'expert' (role id, + 'repo') or a 'project'.", "inputSchema": obj(json!({ "expert": { "type": "string" }, "repo": { "type": "string" }, "project": { "type": "string" } }), &[]) },
         { "name": "mcp_servers_list", "description": "List MCP server names available to recipes (from your Claude config). Use these exact names in a role's mcp: field.", "inputSchema": obj(json!({}), &[]) },
     ])
 }
@@ -186,10 +186,27 @@ async fn call_tool(st: &McpState, params: Option<&Value>) -> Result<Value, Strin
             let facts = session::session_facts(&conn, &id)?;
             serde_json::to_string_pretty(&facts).map_err(|e| e.to_string())
         }
-        "experts_list" => experts_list(st),
+        "experts_list" => experts_list(st, s("repo")),
         "experts_save" => experts_save(st, &args),
         "experts_delete" => {
-            experts::delete_expert(st.app.state::<Db>(), s("id").ok_or("id required")?)?;
+            // The agent knows the role id; resolve it to the surrogate within its
+            // repo (unless an actual surrogate id was passed). (docs-M4)
+            let db = st.app.state::<Db>();
+            let id = s("id").ok_or("id required")?;
+            let surrogate = {
+                let conn = db.0.lock().map_err(|e| e.to_string())?;
+                let is_surrogate = conn
+                    .query_row("SELECT 1 FROM experts WHERE id = ?1", rusqlite::params![id], |_| Ok(()))
+                    .is_ok();
+                if is_surrogate {
+                    id.clone()
+                } else {
+                    let repo = resolve_repo_id(&conn, s("repo").as_deref())?;
+                    experts::surrogate_id(&conn, repo.as_deref(), &id)
+                        .ok_or_else(|| format!("No expert '{id}'."))?
+                }
+            };
+            experts::delete_expert(db, surrogate)?;
             Ok("Deleted.".into())
         }
         "knowledge_add" => knowledge_add(st, &args),
@@ -492,20 +509,27 @@ fn sessions_get(st: &McpState, id: &str) -> Result<String, String> {
 
 // ---- expert + knowledge tools ----
 
-fn experts_list(st: &McpState) -> Result<String, String> {
-    let xs = experts::list_experts(st.app.state::<Db>(), None)?;
+fn experts_list(st: &McpState, repo: Option<String>) -> Result<String, String> {
+    let db = st.app.state::<Db>();
+    let repo_id = {
+        let conn = db.0.lock().map_err(|e| e.to_string())?;
+        resolve_repo_id(&conn, repo.as_deref())?
+    };
+    let xs = experts::list_experts(db, repo_id)?;
     if xs.is_empty() {
         return Ok("No experts yet.".into());
     }
     Ok(xs
         .iter()
         .map(|e| {
+            // Show the role id (the recipe reference) + the surrogate for delete.
             format!(
-                "{} · {} · model={} · {}",
-                e.id,
+                "{} · {} · model={} · {} · id={}",
+                e.role_id,
                 e.name,
                 e.model.as_deref().unwrap_or("(default)"),
-                e.permission_mode
+                e.permission_mode,
+                e.id
             )
         })
         .collect::<Vec<_>>()
@@ -517,6 +541,12 @@ fn experts_save(st: &McpState, args: &Value) -> Result<String, String> {
     let mcp = args.get("mcp").and_then(Value::as_array).map(|a| {
         a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect::<Vec<String>>()
     });
+    let db = st.app.state::<Db>();
+    // The expert belongs to the named repo (or the sole one). (docs-H2)
+    let repo_id = {
+        let conn = db.0.lock().map_err(|e| e.to_string())?;
+        resolve_repo_id(&conn, g("repo").as_deref())?
+    };
     let expert = Expert {
         id: String::new(), // backend assigns the surrogate; `id` arg is the role
         role_id: g("id").unwrap_or_default(),
@@ -526,10 +556,10 @@ fn experts_save(st: &McpState, args: &Value) -> Result<String, String> {
         model: g("model"),
         permission_mode: g("permission").unwrap_or_else(|| "acceptEdits".into()),
         mcp,
-        repo_id: None, // MCP expert creation isn't repo-scoped yet (multi-repo phase)
+        repo_id,
         created_at: String::new(),
     };
-    let saved = experts::save_expert(st.app.state::<Db>(), expert)?;
+    let saved = experts::save_expert(db, expert)?;
     Ok(format!(
         "Saved expert '{}'. A recipe role with id '{}' now inherits its prompt + memory.",
         saved.name, saved.role_id
@@ -537,17 +567,39 @@ fn experts_save(st: &McpState, args: &Value) -> Result<String, String> {
 }
 
 /// Resolve the knowledge project: an expert's memory bucket, or a plain project.
-fn knowledge_project(args: &Value) -> String {
-    if let Some(e) = args.get("expert").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-        experts::memory_key(e)
+/// Resolve an optional `repo` arg (label or path) to a repo id; `None` falls back
+/// to the single registered repo (so single-repo users needn't pass it).
+fn resolve_repo_id(conn: &rusqlite::Connection, repo: Option<&str>) -> Result<Option<String>, String> {
+    match repo {
+        Some(r) => conn
+            .query_row("SELECT id FROM repos WHERE label = ?1 OR path = ?1", rusqlite::params![r], |x| x.get::<_, String>(0))
+            .map(Some)
+            .map_err(|_| format!("No repo named '{r}'. Use a registered repo's label or path.")),
+        None => Ok(crate::repos::sole_repo(conn)),
+    }
+}
+
+/// The knowledge project key for a `knowledge_*` call: for `expert` (a role id),
+/// the expert's surrogate memory key *in its repo* — so seeded memory lands where
+/// runtime retrieval reads it; else the literal `project` (default "default"). (docs-H1)
+fn knowledge_project(conn: &rusqlite::Connection, args: &Value) -> Result<String, String> {
+    if let Some(role) = args.get("expert").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        let repo = resolve_repo_id(conn, args.get("repo").and_then(Value::as_str))?;
+        let sid = experts::surrogate_id(conn, repo.as_deref(), role)
+            .ok_or_else(|| format!("No expert '{role}' in that repo — create it with experts_save first."))?;
+        Ok(experts::memory_key(&sid))
     } else {
-        args.get("project").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or("default").to_string()
+        Ok(args.get("project").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or("default").to_string())
     }
 }
 
 fn knowledge_add(st: &McpState, args: &Value) -> Result<String, String> {
     let g = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_string);
-    let project = knowledge_project(args);
+    let project = {
+        let db = st.app.state::<Db>();
+        let conn = db.0.lock().map_err(|e| e.to_string())?;
+        knowledge_project(&conn, args)?
+    };
     let weight = args.get("weight").and_then(Value::as_f64);
     knowledge::add_knowledge(
         st.app.state::<Db>(),
@@ -562,7 +614,11 @@ fn knowledge_add(st: &McpState, args: &Value) -> Result<String, String> {
 }
 
 fn knowledge_list(st: &McpState, args: &Value) -> Result<String, String> {
-    let project = knowledge_project(args);
+    let project = {
+        let db = st.app.state::<Db>();
+        let conn = db.0.lock().map_err(|e| e.to_string())?;
+        knowledge_project(&conn, args)?
+    };
     let entries = knowledge::list_knowledge(st.app.state::<Db>(), project.clone())?;
     if entries.is_empty() {
         return Ok(format!("No entries in {project}."));

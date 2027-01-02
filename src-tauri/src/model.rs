@@ -222,11 +222,14 @@ fn default_true() -> bool {
     true
 }
 
-/// Repeat child steps until the gate passes or a termination condition trips.
+/// Repeat child steps until the gate(s) pass or a termination condition trips.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct LoopStep {
     pub steps: Vec<Step>,
-    /// Which child step (by id) is the gate evaluated each iteration.
+    /// The conventional/last gate child (by id) — informational (e.g. for the
+    /// graph). The engine itself requires **every** child step to pass for the
+    /// iteration to succeed, stopping at the first failure; it does not single
+    /// out this one. (arch-M2)
     #[serde(default)]
     pub gate_step_id: Option<String>,
     #[serde(default)]

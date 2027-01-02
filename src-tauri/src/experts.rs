@@ -101,6 +101,18 @@ const COLS: &str = "id, role_id, name, domain, system_prompt, model, permission_
 /// `?2` = repo id (NULL matches legacy repo-less experts).
 const BY_ROLE: &str = "role_id = ?1 AND (?2 IS NULL OR repo_id = ?2 OR repo_id IS NULL)";
 
+/// The stable surrogate id of the expert backing `role_id` in `repo_id`, if any.
+/// Memory is keyed by this (`expert:<id>`), so callers that only know the role id
+/// must resolve it here before reading/writing memory. (docs-H1)
+pub(crate) fn surrogate_id(conn: &Connection, repo_id: Option<&str>, role_id: &str) -> Option<String> {
+    conn.query_row(
+        &format!("SELECT id FROM experts WHERE {BY_ROLE}"),
+        params![role_id, repo_id],
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
+}
+
 /// Build the injectable context for an agent step whose role matches an expert:
 /// the expert's system prompt followed by its most relevant memory.
 pub(crate) fn context_for(conn: &Connection, repo_id: Option<&str>, role_id: &str, query: &str) -> Option<String> {
