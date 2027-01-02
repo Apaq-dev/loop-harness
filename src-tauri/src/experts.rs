@@ -269,4 +269,30 @@ mod tests {
 
         assert!(context_for(&conn, None, "nonexistent", "x").is_none());
     }
+
+    #[test]
+    fn two_repos_each_have_their_own_coder() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        // Same role id `coder` in two repos, distinct surrogate ids + prompts.
+        conn.execute(
+            "INSERT INTO experts (id, role_id, name, system_prompt, permission_mode, repo_id, created_at)
+             VALUES ('s-web','coder','Web Coder','web persona','acceptEdits','repoWeb',''),
+                    ('s-api','coder','Api Coder','api persona','acceptEdits','repoApi','')",
+            [],
+        )
+        .unwrap();
+
+        // Each repo resolves to its own surrogate + persona.
+        assert_eq!(surrogate_id(&conn, Some("repoWeb"), "coder").as_deref(), Some("s-web"));
+        assert_eq!(surrogate_id(&conn, Some("repoApi"), "coder").as_deref(), Some("s-api"));
+
+        let web = context_for(&conn, Some("repoWeb"), "coder", "persona").unwrap();
+        assert!(web.contains("web persona") && !web.contains("api persona"));
+        let api = context_for(&conn, Some("repoApi"), "coder", "persona").unwrap();
+        assert!(api.contains("api persona") && !api.contains("web persona"));
+
+        // Memory is keyed by the surrogate, so each repo's coder has its own.
+        assert_eq!(memory_key("s-web"), "expert:s-web");
+    }
 }

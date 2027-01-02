@@ -1413,4 +1413,48 @@ mod tests {
         let tokens = Termination { token_budget: Some(1000), ..none.clone() };
         assert!(budget_exceeded(&tokens, 0, 0.0, 1000));
     }
+
+    #[test]
+    fn vars_env_overlaid_by_launch_vars() {
+        let dir = std::env::temp_dir().join(format!("lh-vars-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join(".loop")).unwrap();
+        std::fs::write(
+            dir.join(".loop").join("vars.env"),
+            "# a comment\nmr_iid = 42\nproject=\"group/repo\"\n\nblank_ignored\n",
+        )
+        .unwrap();
+
+        let base = read_vars_env(&dir);
+        assert_eq!(base.get("mr_iid").unwrap(), "42");
+        assert_eq!(base.get("project").unwrap(), "group/repo"); // quotes trimmed
+        assert!(!base.contains_key("blank_ignored")); // no '=' → skipped
+
+        // Launch vars win on conflict; others merge.
+        let mut launch = BTreeMap::new();
+        launch.insert("mr_iid".to_string(), "99".to_string());
+        launch.insert("task".to_string(), "do it".to_string());
+        let eff = effective_vars(&dir, &launch);
+        assert_eq!(eff.get("mr_iid").unwrap(), "99");
+        assert_eq!(eff.get("project").unwrap(), "group/repo");
+        assert_eq!(eff.get("task").unwrap(), "do it");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn loop_env_is_authoritative_over_recipe_env() {
+        let mut cmd = CommandStep {
+            command: "true".into(),
+            shell: Default::default(),
+            cwd: None,
+            env: Default::default(),
+            success: crate::model::SuccessCriteria::ExitZero,
+        };
+        // A recipe that tries to set LOOP_SESSION_ID shouldn't be able to shadow it.
+        cmd.env.insert("LOOP_SESSION_ID".into(), "spoofed".into());
+        cmd.env.insert("KEEP".into(), "mine".into());
+        let merged = with_loop_env(&cmd, &[("LOOP_SESSION_ID".into(), "real".into())]);
+        assert_eq!(merged.env.get("LOOP_SESSION_ID").unwrap(), "real");
+        assert_eq!(merged.env.get("KEEP").unwrap(), "mine");
+    }
 }

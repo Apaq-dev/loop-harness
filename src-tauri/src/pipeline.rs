@@ -298,6 +298,21 @@ mod tests {
     }
 
     #[test]
+    fn same_named_loops_coexist_across_repos() {
+        let conn = mem();
+        // upsert "test" into two different repos: two rows, not one.
+        upsert_by_name(&conn, sample(), Some("repoA")).unwrap();
+        upsert_by_name(&conn, sample(), Some("repoB")).unwrap();
+        assert_eq!(list(&conn, None).unwrap().len(), 2);
+        assert_eq!(list(&conn, Some("repoA")).unwrap().len(), 1);
+        assert_eq!(list(&conn, Some("repoB")).unwrap().len(), 1);
+        // Re-importing the same repo's recipe updates in place (still 1 there).
+        upsert_by_name(&conn, sample(), Some("repoA")).unwrap();
+        assert_eq!(list(&conn, Some("repoA")).unwrap().len(), 1);
+        assert_eq!(list(&conn, None).unwrap().len(), 2);
+    }
+
+    #[test]
     fn validation_recurses_into_parallel() {
         use crate::model::{AgentStep, ParallelStep};
         let mut def = sample();

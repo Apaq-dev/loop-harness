@@ -211,3 +211,101 @@ pub fn remove_repo(state: tauri::State<'_, Db>, id: String) -> Result<(), String
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::run_migrations;
+
+    fn mem() -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        run_migrations(&c).unwrap();
+        c
+    }
+    fn set(c: &Connection, k: &str, v: &str) {
+        c.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![k, v],
+        )
+        .unwrap();
+    }
+    fn add(c: &Connection, path: &str, label: &str) -> String {
+        let id = Uuid::new_v4().to_string();
+        c.execute(
+            "INSERT INTO repos (id, path, label, added_at) VALUES (?1, ?2, ?3, '')",
+            params![id, path, label],
+        )
+        .unwrap();
+        id
+    }
+
+    #[test]
+    fn seed_adopts_old_single_repo_once() {
+        let c = mem();
+        set(&c, "repo_path", "/src/web-app");
+        ensure_seeded(&c).unwrap();
+        let repos = list(&c).unwrap();
+        assert_eq!(repos.len(), 1);
+        assert_eq!(repos[0].path, "/src/web-app");
+        assert_eq!(repos[0].label, "web-app"); // basename
+        // Idempotent: a second call doesn't duplicate.
+        ensure_seeded(&c).unwrap();
+        assert_eq!(list(&c).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn sole_repo_and_lookups() {
+        let c = mem();
+        assert!(sole_repo(&c).is_none());
+        let id = add(&c, "/src/api", "api");
+        assert_eq!(sole_repo(&c).as_deref(), Some(id.as_str()));
+        assert_eq!(id_for_path(&c, "/src/api").as_deref(), Some(id.as_str()));
+        assert_eq!(path_for(&c, &id).as_deref(), Some("/src/api"));
+        assert_eq!(label_for(&c, &id).as_deref(), Some("api"));
+        add(&c, "/src/web", "web");
+        assert!(sole_repo(&c).is_none()); // two repos → not sole
+        assert_eq!(all_ids_labels(&c).len(), 2);
+    }
+
+    #[test]
+    fn backfill_adopts_legacy_rows_into_sole_repo() {
+        let c = mem();
+        let id = add(&c, "/src/mono", "mono");
+        // A legacy expert + pipeline with no repo, and 'default' knowledge.
+        c.execute(
+            "INSERT INTO experts (id, role_id, name, permission_mode, created_at)
+             VALUES ('e1','coder','Coder','acceptEdits','')",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO pipelines (id, name, definition_json, created_at, updated_at)
+             VALUES ('p1','loop','{}','','')",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO knowledge (id, project_id, kind, title, body, weight, created_at)
+             VALUES ('k1','default','pref','t','b',1.0,'')",
+            [],
+        )
+        .unwrap();
+
+        backfill(&c).unwrap();
+
+        let e_repo: Option<String> = c.query_row("SELECT repo_id FROM experts WHERE id='e1'", [], |r| r.get(0)).unwrap();
+        let p_repo: Option<String> = c.query_row("SELECT repo_id FROM pipelines WHERE id='p1'", [], |r| r.get(0)).unwrap();
+        let k_proj: String = c.query_row("SELECT project_id FROM knowledge WHERE id='k1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(e_repo.as_deref(), Some(id.as_str()));
+        assert_eq!(p_repo.as_deref(), Some(id.as_str()));
+        assert_eq!(k_proj, "/src/mono"); // 'default' repointed to the repo path
+
+        // With two repos, backfill is a no-op (can't disambiguate).
+        add(&c, "/src/other", "other");
+        c.execute("INSERT INTO experts (id, role_id, name, permission_mode, created_at) VALUES ('e2','r','N','acceptEdits','')", []).unwrap();
+        backfill(&c).unwrap();
+        let e2_repo: Option<String> = c.query_row("SELECT repo_id FROM experts WHERE id='e2'", [], |r| r.get(0)).unwrap();
+        assert!(e2_repo.is_none());
+    }
+}
