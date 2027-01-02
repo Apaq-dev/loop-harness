@@ -46,43 +46,54 @@ expert's memory is stored under the key `expert:<id>`. Each entry has:
 - `tags` — comma-separated keywords.
 - `weight` — relevance multiplier (default `1.0`; raise to make an entry stickier).
 
-**How retrieval works — keyword overlap, not semantic search.** An entry's score =
-(how many of the step prompt's words appear in its `title`+`body`+`tags`,
-case-insensitive) × `weight`. The top ~6 scoring entries (score > 0) for the expert
-are injected each step, rendered as `- [kind] title: body`. Practical consequence:
-**write memory with the words that will appear in tasks** — a note about Liquibase
-that never contains "changelog"/"migration" won't surface on a changelog task. Use
-`tags` to add trigger words and `weight` to pin must-always-apply rules.
+**How retrieval works — weighted keyword overlap, not semantic search.** Each entry
+scores by where the step prompt's words hit it: **+3** for a word in the `title`,
+**+2** in `tags`, **+1** in `body` (case-insensitive), summed, then **divided by
+√(entry length)** so a short precise note isn't buried by a long one, then ×
+`weight`. Only words of **3+ characters** count, and a small stop-word list
+(the, and, for, use, set, add, how…) is ignored. The top ~6 entries with score > 0
+are injected each step as `- [kind] title: body`. Practical consequences:
+- **Put the trigger word in the `title`** (3× a body hit); `tags` are 2×.
+- **Two-letter words never match** (e.g. "db", "id") — spell them out.
+- **`weight`** multiplies the normalized score; raise it to pin must-apply rules.
+- A note about Liquibase that never contains "changelog"/"migration" won't surface
+  on a changelog task — write memory with the words that will appear in tasks.
 
 ## What the agent actually receives
 For a step whose role matches an expert, the `--append-system-prompt` is assembled
-additively (nothing replaces the role's own prompt):
+additively (nothing replaces the role's own prompt), in this order:
 1. the recipe role's `system` (if any), then
-2. `# Expert: <name>` + the expert's `system_prompt`, then
-3. the expert's top-6 relevant memory entries,
-plus, separately, up to 5 relevant **project** knowledge entries (see below).
+2. up to ~5 relevant **project** knowledge entries (see below), then
+3. `# Expert: <name>` + the expert's `system_prompt` + its top-6 relevant memory.
 
 ## Project knowledge vs expert memory
-The same store also holds **project** knowledge, keyed by a project rather than an
-expert, injected into every step regardless of role. Via MCP, `knowledge_add`
-attaches to an expert when you pass `expert`, otherwise to a `project` (default
-`default`). Prefer **expert** memory: the `expert:<id>` key reliably matches the
-role, whereas project knowledge is only retrieved when its project key matches the
-running session's project key.
+The same store also holds **project** knowledge, keyed by a *project* rather than an
+expert, injected into every step regardless of role. At run time the project key is
+the session's **repo path** (not the literal string `default`) — so a memory added
+under `project: "default"` will **not** be retrieved in a real repo session. To make
+project knowledge fire, add it under the repo (the app's repo workspace does this),
+or just prefer **expert** memory: `knowledge_add` with `expert` + `repo` keys it to
+the expert's stable id, which reliably matches the role at run time.
 
 ## Doing it all from Claude Code (MCP)
 With the loop-harness MCP server connected, these tools manage experts + memory —
-no app UI needed.
+no app UI needed. Experts are **per repo**; pass `repo` (a registered repo's label
+or path) — it defaults to the sole repo when you only have one.
 
-- `experts_list` — no args. List experts.
-- `experts_save` — create/update (upsert on `id`). Args: `name` (required), `id`
-  (**set to the role id**), `system_prompt`, `model`, `permission`
-  (`default|acceptEdits|plan|bypassPermissions`), `domain`, `mcp` (default server names a role inherits).
-- `experts_delete` — `id`. (Memory rows are left behind, reusable if it returns.)
+- `experts_list` — args: `repo` (optional). Lists experts; shows each one's **role
+  id**, and its surrogate **id** (needed for `experts_delete`).
+- `experts_save` — create/update an expert in a repo. Args: `name` (required), `id`
+  (**the recipe role id it backs**, e.g. `monolith-coder`), `repo`, `system_prompt`,
+  `model`, `permission` (`default|acceptEdits|plan|bypassPermissions`), `domain`,
+  `mcp` (default server names a role inherits). Upserts on (repo, role id).
+- `experts_delete` — args: `id` (the role id, + `repo` to disambiguate — or the
+  surrogate id from `experts_list`). Memory rows are left behind, reusable if it returns.
 - `knowledge_add` — add one memory entry. Args: `title` (required), `body`
-  (required), `expert` (attach to that expert) **or** `project` (default
-  `default`), `kind` (`convention|fix|pitfall|pref`), `tags` (comma-separated), `weight` (number, default 1.0 — raise to pin a must-apply rule).
-- `knowledge_list` — list entries for an `expert` or `project`.
+  (required), then either `expert` (a **role id**) + `repo` to attach it to that
+  expert's memory (create the expert first), **or** `project`. `kind`
+  (`convention|fix|pitfall|pref`), `tags` (comma-separated), `weight` (number,
+  default 1.0 — raise to pin a must-apply rule).
+- `knowledge_list` — list entries for an `expert` (role id, + `repo`) or a `project`.
 
 ### Worked example — create the advanced recipe's experts via MCP
 These ids match the roles in `advanced-issue-java.yaml`.
